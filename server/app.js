@@ -5,9 +5,15 @@ const cors = require('cors');
 const fs = require('fs').promises;
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
+const Anthropic = require('@anthropic-ai/sdk');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+
+// Initialize Claude client
+const anthropic = new Anthropic({
+  apiKey: process.env.CLAUDE_API_KEY,
+});
 
 // Middleware
 app.use(cors());
@@ -147,8 +153,9 @@ app.post('/api/projects/:projectId/commits/:commitId/feedback', async (req, res)
 });
 
 // Get real-time updates (SSE)
-// Backend - SSE endpoint
-app.get('/api/projects/:id/stream', (req, res) => {
+app.get('/api/projects/:projectId/stream', (req, res) => {
+  const { projectId } = req.params;
+
   // Essential SSE headers
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -159,7 +166,13 @@ app.get('/api/projects/:id/stream', (req, res) => {
   });
 
   // Send initial connection confirmation
-  res.write('data: {"type":"connected","message":"SSE connected"}\n\n');
+  res.write(`data: ${JSON.stringify({ type: 'connected', projectId })}\n\n`);
+
+  // Store connection for broadcasting
+  if (!projectConnections[projectId]) {
+    projectConnections[projectId] = [];
+  }
+  projectConnections[projectId].push(res);
 
   // Keep connection alive
   const heartbeat = setInterval(() => {
@@ -169,6 +182,11 @@ app.get('/api/projects/:id/stream', (req, res) => {
   // Cleanup on disconnect
   req.on('close', () => {
     clearInterval(heartbeat);
+    const connections = projectConnections[projectId] || [];
+    const index = connections.indexOf(res);
+    if (index !== -1) {
+      connections.splice(index, 1);
+    }
     console.log('SSE client disconnected');
   });
 });
@@ -283,79 +301,155 @@ async function processAIBuildRequest(projectId, request, project) {
 async function planImplementation(request, project) {
   console.log(`🧠 Planning implementation for: "${request}"`);
 
-  const requestLower = request.toLowerCase();
-  let steps = [];
+  try {
+    const response = await anthropic.messages.create({
+      model: "claude-3-5-sonnet-20240620",
+      max_tokens: 1000,
+      messages: [{
+        role: "user",
+        content: `You are a coding tutor. Break down this request into 3-5 teachable steps for building a web application: "${request}"
 
-  if (requestLower.includes('todo') || requestLower.includes('task')) {
-    steps = [
-      {
-        description: 'Create HTML structure for todo app',
-        goal: 'Set up the basic webpage layout',
-        concepts: ['HTML', 'DOM structure', 'semantic markup']
-      },
-      {
-        description: 'Add CSS styling for todo interface',
-        goal: 'Make the app look clean and user-friendly',
-        concepts: ['CSS', 'styling', 'responsive design']
-      },
-      {
-        description: 'Implement JavaScript functionality',
-        goal: 'Add interactive features for managing todos',
-        concepts: ['JavaScript', 'event handling', 'DOM manipulation']
-      }
-    ];
-  } else {
-    steps = [
-      {
-        description: 'Initialize project structure',
-        goal: 'Create the foundation files for the web application',
-        concepts: ['project structure', 'HTML', 'CSS', 'JavaScript']
-      },
-      {
-        description: 'Build main application interface',
-        goal: 'Create the primary user interface',
-        concepts: ['UI design', 'user experience', 'responsive layout']
-      },
-      {
-        description: 'Add core functionality',
-        goal: 'Implement the main features requested',
-        concepts: ['interactive features', 'user interaction', 'application logic']
-      }
-    ];
+        Return a JSON object with this structure:
+        {
+          "steps": [
+            {
+              "description": "Step description",
+              "goal": "What this step accomplishes",
+              "concepts": ["concept1", "concept2", "concept3"]
+            }
+          ],
+          "reasoning": "Why this approach is good for learning",
+          "estimatedCommits": 3
+        }
+
+        Focus on teaching web development fundamentals (HTML, CSS, JavaScript) in a logical order.`
+      }]
+    });
+
+    const content = response.content[0].text;
+    console.log('🔍 DEBUG: Claude response:', content);
+    
+    // Parse the JSON response
+    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const plan = JSON.parse(jsonMatch[0]);
+      console.log('🔍 DEBUG: Parsed plan:', plan);
+      return plan;
+    } else {
+      throw new Error('No valid JSON found in Claude response');
+    }
+  } catch (error) {
+    console.error('❌ Error calling Claude API:', error);
+    // Fallback to mock implementation
+    console.log('🔄 Falling back to mock implementation');
+    return {
+      steps: [
+        {
+          description: 'Initialize project structure',
+          goal: 'Create the foundation files for the web application',
+          concepts: ['project structure', 'HTML', 'CSS', 'JavaScript']
+        },
+        {
+          description: 'Build main application interface',
+          goal: 'Create the primary user interface',
+          concepts: ['UI design', 'user experience', 'responsive layout']
+        },
+        {
+          description: 'Add core functionality',
+          goal: 'Implement the main features requested',
+          concepts: ['interactive features', 'user interaction', 'application logic']
+        }
+      ],
+      reasoning: 'Breaking into teachable steps',
+      estimatedCommits: 3
+    };
   }
-
-  return { steps, reasoning: 'Breaking into teachable steps', estimatedCommits: steps.length };
 }
 
 async function executeStep(step, project) {
-  const files = [];
-  const explanation = {
-    simple: step.description,
-    expandable: {
-      'Why this approach?': step.goal,
-      'What other ways could work?': 'There are other approaches, but this one is beginner-friendly',
-      'How does this work technically?': `This introduces: ${step.concepts.join(', ')}`,
-      'What happens next?': 'This sets up the foundation for the next features'
+  console.log(`🔍 DEBUG: Executing step with Claude: ${step.description}`);
+  
+  try {
+    const response = await anthropic.messages.create({
+      model: "claude-3-5-sonnet-20240620",
+      max_tokens: 2000,
+      messages: [{
+        role: "user",
+        content: `You are a coding tutor. For this step: "${step.description}"
+
+        Goal: ${step.goal}
+        Concepts to teach: ${step.concepts.join(', ')}
+
+        Generate the actual code files needed for this step. Return a JSON object with this structure:
+        {
+          "files": [
+            {
+              "path": "filename.html",
+              "content": "actual HTML content",
+              "explanation": "What this file does"
+            }
+          ],
+          "explanation": {
+            "simple": "Simple explanation of what we just did",
+            "expandable": {
+              "Why this approach?": "Why we chose this approach",
+              "What other ways could work?": "Alternative approaches",
+              "How does this work technically?": "Technical explanation",
+              "What happens next?": "What we'll do next"
+            }
+          }
+        }
+
+        Generate real, working code that implements the requested functionality. Focus on clean, educational code that teaches the concepts mentioned.`
+      }]
+    });
+
+    const content = response.content[0].text;
+    console.log('🔍 DEBUG: Claude code generation response:', content);
+    
+    // Parse the JSON response
+    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const result = JSON.parse(jsonMatch[0]);
+      console.log('🔍 DEBUG: Parsed code generation result:', result);
+      return result;
+    } else {
+      throw new Error('No valid JSON found in Claude response');
     }
-  };
+  } catch (error) {
+    console.error('❌ Error calling Claude API for code generation:', error);
+    // Fallback to mock implementation
+    console.log('🔄 Falling back to mock code generation');
+    
+    const files = [];
+    const explanation = {
+      simple: step.description,
+      expandable: {
+        'Why this approach?': step.goal,
+        'What other ways could work?': 'There are other approaches, but this one is beginner-friendly',
+        'How does this work technically?': `This introduces: ${step.concepts.join(', ')}`,
+        'What happens next?': 'This sets up the foundation for the next features'
+      }
+    };
 
-  if (step.description.includes('HTML') || step.description.includes('structure')) {
-    files.push(generateHTMLFile(step, project));
-  }
-  if (step.description.includes('CSS') || step.description.includes('styling')) {
-    files.push(generateCSSFile(step, project));
-  }
-  if (step.description.includes('JavaScript') || step.description.includes('functionality')) {
-    files.push(generateJSFile(step, project));
-  }
+    if (step.description.includes('HTML') || step.description.includes('structure')) {
+      files.push(generateHTMLFile(step, project));
+    }
+    if (step.description.includes('CSS') || step.description.includes('styling')) {
+      files.push(generateCSSFile(step, project));
+    }
+    if (step.description.includes('JavaScript') || step.description.includes('functionality')) {
+      files.push(generateJSFile(step, project));
+    }
 
-  if (files.length === 0) {
-    files.push(generateHTMLFile(step, project));
-    files.push(generateCSSFile(step, project));
-    files.push(generateJSFile(step, project));
-  }
+    if (files.length === 0) {
+      files.push(generateHTMLFile(step, project));
+      files.push(generateCSSFile(step, project));
+      files.push(generateJSFile(step, project));
+    }
 
-  return { files, explanation };
+    return { files, explanation };
+  }
 }
 
 function generateHTMLFile(step, project) {
