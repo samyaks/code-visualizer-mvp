@@ -18,7 +18,7 @@ export default function CodeVisualizerApp() {
 
     try {
       // Create project via API
-      const response = await fetch('/api/projects', {
+      const response = await fetch('http://localhost:3001/api/projects', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -58,7 +58,7 @@ export default function CodeVisualizerApp() {
   // Start AI building process
   const startAIBuilding = async (projectId, request) => {
     try {
-      const response = await fetch(`/api/projects/${projectId}/build`, {
+      const response = await fetch(`http://localhost:3001/api/projects/${projectId}/build`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -85,7 +85,7 @@ export default function CodeVisualizerApp() {
 
     console.log('🔍 DEBUG: Setting up SSE connection for project:', activeProject);
     
-    const eventSource = new EventSource(`/api/projects/${activeProject}/stream`);
+    const eventSource = new EventSource(`http://localhost:3001/api/projects/${activeProject}/stream`);
     setEventSource(eventSource);
 
     eventSource.onopen = (event) => {
@@ -168,7 +168,7 @@ export default function CodeVisualizerApp() {
   // Record user feedback
   const recordFeedback = async (projectId, commitId, feedback) => {
     try {
-      const response = await fetch(`/api/projects/${projectId}/commits/${commitId}/feedback`, {
+      const response = await fetch(`http://localhost:3001/api/projects/${projectId}/commits/${commitId}/feedback`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
