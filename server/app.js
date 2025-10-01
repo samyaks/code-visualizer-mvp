@@ -155,6 +155,8 @@ app.post('/api/projects/:projectId/commits/:commitId/feedback', async (req, res)
 // Get real-time updates (SSE)
 app.get('/api/projects/:projectId/stream', (req, res) => {
   const { projectId } = req.params;
+  
+  console.log(`🔍 DEBUG: SSE connection request for project: ${projectId}`);
 
   // Essential SSE headers
   res.writeHead(200, {
@@ -162,32 +164,47 @@ app.get('/api/projects/:projectId/stream', (req, res) => {
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Cache-Control'
+    'Access-Control-Allow-Headers': 'Cache-Control',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
   });
 
   // Send initial connection confirmation
-  res.write(`data: ${JSON.stringify({ type: 'connected', projectId })}\n\n`);
+  const initialMessage = `data: ${JSON.stringify({ type: 'connected', projectId })}\n\n`;
+  res.write(initialMessage);
+  console.log(`🔍 DEBUG: Sent initial SSE message for project: ${projectId}`);
 
   // Store connection for broadcasting
   if (!projectConnections[projectId]) {
     projectConnections[projectId] = [];
   }
   projectConnections[projectId].push(res);
+  console.log(`🔍 DEBUG: Stored SSE connection for project: ${projectId}`);
 
-  // Keep connection alive
+  // Keep connection alive with proper SSE format
   const heartbeat = setInterval(() => {
-    res.write('data: {"type":"heartbeat"}\n\n');
+    try {
+      const heartbeatMessage = `data: ${JSON.stringify({ type: 'heartbeat' })}\n\n`;
+      res.write(heartbeatMessage);
+    } catch (error) {
+      console.log('🔍 DEBUG: Heartbeat failed, connection closed');
+      clearInterval(heartbeat);
+    }
   }, 30000);
 
   // Cleanup on disconnect
   req.on('close', () => {
+    console.log(`🔍 DEBUG: SSE client disconnected for project: ${projectId}`);
     clearInterval(heartbeat);
     const connections = projectConnections[projectId] || [];
     const index = connections.indexOf(res);
     if (index !== -1) {
       connections.splice(index, 1);
     }
-    console.log('SSE client disconnected');
+  });
+
+  req.on('error', (error) => {
+    console.log(`🔍 DEBUG: SSE connection error for project ${projectId}:`, error);
+    clearInterval(heartbeat);
   });
 });
 
@@ -221,12 +238,16 @@ async function loadProject(projectId) {
 
 function broadcastToProject(projectId, data) {
   const connections = projectConnections[projectId] || [];
+  console.log(`🔍 DEBUG: Broadcasting to ${connections.length} connections for project ${projectId}:`, data);
+  
   const message = `data: ${JSON.stringify(data)}\n\n`;
 
   connections.forEach((res, index) => {
     try {
       res.write(message);
+      console.log(`🔍 DEBUG: Sent message to connection ${index}`);
     } catch (error) {
+      console.log(`🔍 DEBUG: Failed to send to connection ${index}:`, error);
       connections.splice(index, 1);
     }
   });
@@ -237,8 +258,23 @@ async function processAIBuildRequest(projectId, request, project) {
   try {
     console.log(`🤖 Processing: "${request}" for project ${projectId}`);
     
+    // First, generate a technical design document
+    console.log("🔍 DEBUG: About to generate design document");
+    const designDoc = await generateDesignDocument(request, project, projectId);
+    console.log("🔍 DEBUG: Design document completed:", designDoc);
+    
+    // Update project with design document
+    project.designDocument = designDoc;
+    await saveProject(projectId, project);
+    
+    // Broadcast design document
+    broadcastToProject(projectId, {
+      type: 'design-document',
+      designDoc: designDoc
+    });
+    
     console.log("🔍 DEBUG: About to plan implementation");
-    const plan = await planImplementation(request, project);
+    const plan = await planImplementation(request, project, projectId);
     console.log("🔍 DEBUG: Plan completed:", plan);
 
     for (let i = 0; i < plan.steps.length; i++) {
@@ -246,7 +282,7 @@ async function processAIBuildRequest(projectId, request, project) {
 
       console.log(`📝 Executing step ${i + 1}/${plan.steps.length}: ${step.description}`);
 
-      const result = await executeStep(step, project);
+      const result = await executeStep(step, project, projectId);
 
       const commit = {
         id: uuidv4(),
@@ -298,13 +334,162 @@ async function processAIBuildRequest(projectId, request, project) {
   }
 }
 
-async function planImplementation(request, project) {
+async function generateDesignDocument(request, project, projectId) {
+  console.log(`📋 Generating design document for: "${request}"`);
+
+  try {
+    // Send initial design document message
+    broadcastToProject(projectId, {
+      type: 'ai-designing',
+      phase: 'Creating Technical Design',
+      design: 'Analyzing your request and creating a technical design document...\n\n'
+    });
+
+    const response = await anthropic.messages.create({
+      model: "claude-3-haiku-20240307",
+      max_tokens: 1500,
+      stream: true,
+      messages: [{
+        role: "user",
+        content: `You are a senior software architect. Create a comprehensive technical design document for this web application request: "${request}"
+
+        Return a JSON object with this structure:
+        {
+          "title": "Project Title",
+          "overview": "Brief description of what we're building",
+          "architecture": {
+            "frontend": "Description of frontend components and technologies",
+            "backend": "Description of backend components (if needed)",
+            "database": "Description of data storage (if needed)"
+          },
+          "components": [
+            {
+              "name": "Component Name",
+              "purpose": "What this component does",
+              "technologies": ["HTML", "CSS", "JavaScript"],
+              "dependencies": ["Other components this depends on"]
+            }
+          ],
+          "userFlow": [
+            {
+              "step": 1,
+              "action": "User action",
+              "result": "What happens",
+              "component": "Which component handles this"
+            }
+          ],
+          "fileStructure": [
+            {
+              "path": "filename.html",
+              "purpose": "What this file does",
+              "keyFeatures": ["Feature 1", "Feature 2"]
+            }
+          ],
+          "learningObjectives": [
+            "What the user will learn from this project"
+          ]
+        }
+
+        Focus on teaching web development fundamentals and breaking down the project into understandable components.`
+      }]
+    });
+
+    let fullResponse = '';
+    
+    for await (const chunk of response) {
+      if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
+        fullResponse += chunk.delta.text;
+        
+        // Broadcast the streaming response
+        broadcastToProject(projectId, {
+          type: 'ai-designing',
+          phase: 'Creating Technical Design',
+          design: fullResponse
+        });
+      }
+    }
+
+    console.log('🔍 DEBUG: Full Claude design response:', fullResponse);
+    
+    // Parse the JSON response - handle backticks and template literals
+    const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        // Clean up the JSON by escaping backticks and fixing template literals
+        let cleanedJson = jsonMatch[0];
+        cleanedJson = cleanedJson.replace(/`/g, '\\`');
+        cleanedJson = cleanedJson.replace(/\\`([^`]*)\\\`/g, '`$1`');
+        
+        const designDoc = JSON.parse(cleanedJson);
+        console.log('🔍 DEBUG: Parsed design document:', designDoc);
+        return designDoc;
+      } catch (parseError) {
+        console.error('❌ JSON parsing error:', parseError);
+        console.log('🔍 DEBUG: Raw response that failed to parse:', fullResponse);
+        throw new Error('Failed to parse Claude response as JSON');
+      }
+    } else {
+      throw new Error('No valid JSON found in Claude response');
+    }
+  } catch (error) {
+    console.error('❌ Error calling Claude API for design document:', error);
+    // Fallback to mock design document
+    console.log('🔄 Falling back to mock design document');
+    return {
+      title: "Web Application",
+      overview: "A web application built with HTML, CSS, and JavaScript",
+      architecture: {
+        frontend: "HTML for structure, CSS for styling, JavaScript for interactivity",
+        backend: "No backend required for this project",
+        database: "No database required for this project"
+      },
+      components: [
+        {
+          name: "Main Page",
+          purpose: "The primary interface users interact with",
+          technologies: ["HTML", "CSS", "JavaScript"],
+          dependencies: []
+        }
+      ],
+      userFlow: [
+        {
+          step: 1,
+          action: "User opens the application",
+          result: "Application loads and displays interface",
+          component: "Main Page"
+        }
+      ],
+      fileStructure: [
+        {
+          path: "index.html",
+          purpose: "Main HTML structure",
+          keyFeatures: ["Basic HTML structure", "Content organization"]
+        }
+      ],
+      learningObjectives: [
+        "Learn HTML structure and semantics",
+        "Understand CSS styling and layout",
+        "Practice JavaScript interactivity"
+      ]
+    };
+  }
+}
+
+async function planImplementation(request, project, projectId) {
   console.log(`🧠 Planning implementation for: "${request}"`);
 
   try {
+    // Send initial planning message
+    broadcastToProject(projectId, {
+      type: 'ai-planning',
+      phase: 'Planning Implementation',
+      plan: 'Starting to analyze your request and break it down into teachable steps...\n\n'
+    });
+
     const response = await anthropic.messages.create({
       model: "claude-3-haiku-20240307",
       max_tokens: 1000,
+      stream: true,
       messages: [{
         role: "user",
         content: `You are a coding tutor. Break down this request into 3-5 teachable steps for building a web application: "${request}"
@@ -326,15 +511,40 @@ async function planImplementation(request, project) {
       }]
     });
 
-    const content = response.content[0].text;
-    console.log('🔍 DEBUG: Claude response:', content);
+    let fullResponse = '';
     
-    // Parse the JSON response
-    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    for await (const chunk of response) {
+      if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
+        fullResponse += chunk.delta.text;
+        
+        // Broadcast the streaming response
+        broadcastToProject(projectId, {
+          type: 'ai-planning',
+          phase: 'Planning Implementation',
+          plan: fullResponse
+        });
+      }
+    }
+
+    console.log('🔍 DEBUG: Full Claude response:', fullResponse);
+    
+    // Parse the JSON response - handle backticks and template literals
+    const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
-      const plan = JSON.parse(jsonMatch[0]);
-      console.log('🔍 DEBUG: Parsed plan:', plan);
-      return plan;
+      try {
+        // Clean up the JSON by escaping backticks and fixing template literals
+        let cleanedJson = jsonMatch[0];
+        cleanedJson = cleanedJson.replace(/`/g, '\\`');
+        cleanedJson = cleanedJson.replace(/\\`([^`]*)\\\`/g, '`$1`');
+        
+        const plan = JSON.parse(cleanedJson);
+        console.log('🔍 DEBUG: Parsed plan:', plan);
+        return plan;
+      } catch (parseError) {
+        console.error('❌ JSON parsing error:', parseError);
+        console.log('🔍 DEBUG: Raw response that failed to parse:', fullResponse);
+        throw new Error('Failed to parse Claude response as JSON');
+      }
     } else {
       throw new Error('No valid JSON found in Claude response');
     }
@@ -366,13 +576,21 @@ async function planImplementation(request, project) {
   }
 }
 
-async function executeStep(step, project) {
+async function executeStep(step, project, projectId) {
   console.log(`🔍 DEBUG: Executing step with Claude: ${step.description}`);
   
   try {
+    // Send initial code generation message
+    broadcastToProject(projectId, {
+      type: 'ai-generating',
+      phase: 'Generating Code',
+      step: `Generating code for: ${step.description}\n\nGoal: ${step.goal}\nConcepts: ${step.concepts.join(', ')}\n\n`
+    });
+
     const response = await anthropic.messages.create({
       model: "claude-3-haiku-20240307",
       max_tokens: 2000,
+      stream: true,
       messages: [{
         role: "user",
         content: `You are a coding tutor. For this step: "${step.description}"
@@ -404,15 +622,40 @@ async function executeStep(step, project) {
       }]
     });
 
-    const content = response.content[0].text;
-    console.log('🔍 DEBUG: Claude code generation response:', content);
+    let fullResponse = '';
     
-    // Parse the JSON response
-    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    for await (const chunk of response) {
+      if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
+        fullResponse += chunk.delta.text;
+        
+        // Broadcast the streaming response
+        broadcastToProject(projectId, {
+          type: 'ai-generating',
+          phase: 'Generating Code',
+          step: fullResponse
+        });
+      }
+    }
+
+    console.log('🔍 DEBUG: Full Claude code generation response:', fullResponse);
+    
+    // Parse the JSON response - handle backticks and template literals
+    const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
-      const result = JSON.parse(jsonMatch[0]);
-      console.log('🔍 DEBUG: Parsed code generation result:', result);
-      return result;
+      try {
+        // Clean up the JSON by escaping backticks and fixing template literals
+        let cleanedJson = jsonMatch[0];
+        cleanedJson = cleanedJson.replace(/`/g, '\\`');
+        cleanedJson = cleanedJson.replace(/\\`([^`]*)\\\`/g, '`$1`');
+        
+        const result = JSON.parse(cleanedJson);
+        console.log('🔍 DEBUG: Parsed code generation result:', result);
+        return result;
+      } catch (parseError) {
+        console.error('❌ JSON parsing error:', parseError);
+        console.log('🔍 DEBUG: Raw response that failed to parse:', fullResponse);
+        throw new Error('Failed to parse Claude response as JSON');
+      }
     } else {
       throw new Error('No valid JSON found in Claude response');
     }

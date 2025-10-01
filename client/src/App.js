@@ -9,6 +9,12 @@ export default function CodeVisualizerApp() {
   const [userInput, setUserInput] = useState('');
   const [connectionStatus, setConnectionStatus] = useState('disconnected');
   const [eventSource, setEventSource] = useState(null);
+  const [aiThinking, setAiThinking] = useState('');
+  const [currentPhase, setCurrentPhase] = useState('');
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [showFileModal, setShowFileModal] = useState(false);
+  const [designDocument, setDesignDocument] = useState(null);
+  const [showDesignModal, setShowDesignModal] = useState(false);
 
   // Start new project
   const startNewProject = async () => {
@@ -98,6 +104,7 @@ export default function CodeVisualizerApp() {
       
       try {
         const data = JSON.parse(event.data);
+        console.log('🔍 DEBUG: Parsed SSE data:', data);
 
         if (data.type === 'connected') {
           console.log('Connected to project stream:', activeProject);
@@ -106,6 +113,7 @@ export default function CodeVisualizerApp() {
           // Handle heartbeat - just keep connection alive
           console.log('SSE heartbeat received');
         } else if (data.type === 'commit') {
+          console.log('🔍 DEBUG: Received commit update:', data.commit);
           // Update project with new commit
           setProjects(prev => {
             const newProjects = new Map(prev);
@@ -113,32 +121,63 @@ export default function CodeVisualizerApp() {
 
             if (project) {
               // Update files
-              data.commit.files.forEach(filePath => {
-                const fileData = data.project.files[filePath];
-                if (fileData) {
-                  project.files.set(filePath, fileData);
-                }
-              });
+              if (data.commit.files) {
+                data.commit.files.forEach(filePath => {
+                  const fileData = data.project.files[filePath];
+                  if (fileData) {
+                    project.files.set(filePath, fileData);
+                  }
+                });
+              }
 
               // Add commit
               project.commits = [...project.commits, data.commit];
 
               // Update visualization
-              project.visualization = data.project.visualization;
+              if (data.project.visualization) {
+                project.visualization = data.project.visualization;
+              }
             }
 
             return newProjects;
           });
+        } else if (data.type === 'ai-thinking') {
+          console.log('🔍 DEBUG: AI thinking update:', data.thinking);
+          setAiThinking(data.thinking);
+          setCurrentPhase(data.phase || 'Thinking...');
+        } else if (data.type === 'ai-planning') {
+          console.log('🔍 DEBUG: AI planning update:', data.plan);
+          setAiThinking(data.plan);
+          setCurrentPhase(data.phase || 'Planning Implementation');
+        } else if (data.type === 'ai-generating') {
+          console.log('🔍 DEBUG: AI generating code:', data.step);
+          setAiThinking(data.step);
+          setCurrentPhase(data.phase || 'Generating Code');
+        } else if (data.type === 'ai-designing') {
+          console.log('🔍 DEBUG: AI creating design document:', data.design);
+          setAiThinking(data.design);
+          setCurrentPhase(data.phase || 'Creating Technical Design');
+        } else if (data.type === 'design-document') {
+          console.log('🔍 DEBUG: Design document received:', data.designDoc);
+          setDesignDocument(data.designDoc);
+          setShowDesignModal(true);
         } else if (data.type === 'completed') {
           console.log('AI building completed');
           setIsBuilding(false);
+          setAiThinking('');
+          setCurrentPhase('');
         } else if (data.type === 'error') {
           console.error('AI building error:', data.error);
           alert('Error during AI building: ' + data.error);
           setIsBuilding(false);
+          setAiThinking('');
+          setCurrentPhase('');
+        } else {
+          console.log('🔍 DEBUG: Unknown SSE message type:', data.type);
         }
       } catch (error) {
         console.error('Error parsing SSE message:', error);
+        console.error('Raw event data:', event.data);
       }
     };
 
@@ -214,6 +253,19 @@ export default function CodeVisualizerApp() {
     }
   };
 
+  // Handle file click to show content
+  const handleFileClick = (file) => {
+    console.log('🔍 DEBUG: File clicked:', file);
+    setSelectedFile(file);
+    setShowFileModal(true);
+  };
+
+  // Close file modal
+  const closeFileModal = () => {
+    setShowFileModal(false);
+    setSelectedFile(null);
+  };
+
   const currentProject = activeProject ? projects.get(activeProject) : null;
 
   return (
@@ -279,7 +331,7 @@ export default function CodeVisualizerApp() {
                 </h2>
               </div>
               <div className="p-4">
-                <ProjectVisualization project={currentProject} />
+                <ProjectVisualization project={currentProject} onFileClick={handleFileClick} />
               </div>
             </div>
 
@@ -316,15 +368,47 @@ export default function CodeVisualizerApp() {
 
         {/* Building Indicator */}
         {isBuilding && (
-          <div className="bg-blue-50 border border-blue-200 rounded-lg p-6 text-center">
-            <div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full mx-auto mb-4"></div>
-            <h3 className="text-lg font-semibold text-blue-900 mb-2">
-              AI is building your project...
-            </h3>
-            <p className="text-blue-700">
+          <div className="bg-blue-50 border border-blue-200 rounded-lg p-6">
+            <div className="flex items-center justify-center mb-4">
+              <div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full mr-3"></div>
+              <h3 className="text-lg font-semibold text-blue-900">AI is building your project...</h3>
+            </div>
+            
+            {/* AI Thinking Process Display */}
+            {(aiThinking || currentPhase) && (
+              <div className="bg-white border border-blue-200 rounded-lg p-4 mb-4">
+                <div className="flex items-center gap-2 mb-3">
+                  <div className="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></div>
+                  <span className="text-sm font-medium text-blue-700">{currentPhase}</span>
+                </div>
+                <div className="bg-gray-50 rounded p-3 max-h-48 overflow-y-auto">
+                  <pre className="text-sm text-gray-700 whitespace-pre-wrap font-mono">
+                    {aiThinking}
+                  </pre>
+                </div>
+              </div>
+            )}
+            
+            <p className="text-blue-700 text-center">
               Watch the commits appear as the AI codes step by step
             </p>
           </div>
+        )}
+
+        {/* File Viewer Modal */}
+        {showFileModal && selectedFile && (
+          <FileViewerModal 
+            file={selectedFile} 
+            onClose={closeFileModal} 
+          />
+        )}
+
+        {/* Design Document Modal */}
+        {showDesignModal && designDocument && (
+          <DesignDocumentModal 
+            designDoc={designDocument} 
+            onClose={() => setShowDesignModal(false)} 
+          />
         )}
       </div>
     </div>
@@ -332,7 +416,7 @@ export default function CodeVisualizerApp() {
 }
 
 // Project Visualization Component
-function ProjectVisualization({ project }) {
+function ProjectVisualization({ project, onFileClick }) {
   const files = Array.from(project.files.values());
 
   return (
@@ -349,6 +433,7 @@ function ProjectVisualization({ project }) {
                 c.files.includes(file.path) &&
                 c.id === project.commits[project.commits.length - 1]?.id
               )}
+              onClick={() => onFileClick(file)}
             />
           ))}
           {files.length === 0 && (
@@ -380,9 +465,12 @@ function ProjectVisualization({ project }) {
 }
 
 // File Item Component
-function FileItem({ file, isNew }) {
+function FileItem({ file, isNew, onClick }) {
   return (
-    <div className={`flex items-center p-2 rounded-lg border ${isNew ? 'bg-green-50 border-green-200' : 'bg-gray-50 border-gray-200'}`}>
+    <div 
+      className={`flex items-center p-2 rounded-lg border cursor-pointer hover:shadow-md transition-shadow ${isNew ? 'bg-green-50 border-green-200 hover:bg-green-100' : 'bg-gray-50 border-gray-200 hover:bg-gray-100'}`}
+      onClick={onClick}
+    >
       <FileText className={`w-4 h-4 mr-2 ${isNew ? 'text-green-600' : 'text-gray-600'}`} />
       <div className="flex-1">
         <div className="flex items-center">
@@ -514,6 +602,247 @@ function FeedbackButtons({ commitId, currentFeedback, onFeedback }) {
       >
         <HelpCircle className="w-4 h-4" />
       </button>
+    </div>
+  );
+}
+
+// File Viewer Modal Component
+function FileViewerModal({ file, onClose }) {
+  const getFileIcon = (path) => {
+    if (!path) return '📄';
+    if (path.endsWith('.html')) return '🌐';
+    if (path.endsWith('.css')) return '🎨';
+    if (path.endsWith('.js')) return '⚡';
+    if (path.endsWith('.json')) return '📄';
+    return '📄';
+  };
+
+  const getLanguage = (path) => {
+    if (!path) return 'text';
+    if (path.endsWith('.html')) return 'html';
+    if (path.endsWith('.css')) return 'css';
+    if (path.endsWith('.js')) return 'javascript';
+    if (path.endsWith('.json')) return 'json';
+    return 'text';
+  };
+
+  // Handle case where file might be undefined or missing properties
+  if (!file) {
+    return null;
+  }
+
+  const filePath = file.path || 'Unknown file';
+  const fileContent = file.content || 'No content available';
+  const fileExplanation = file.explanation || 'No explanation available';
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] flex flex-col">
+        {/* Modal Header */}
+        <div className="flex items-center justify-between p-4 border-b border-gray-200">
+          <div className="flex items-center gap-2">
+            <span className="text-2xl">{getFileIcon(filePath)}</span>
+            <h3 className="text-lg font-semibold text-gray-900">{filePath}</h3>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-600 text-2xl font-bold"
+          >
+            ×
+          </button>
+        </div>
+
+        {/* Modal Content */}
+        <div className="flex-1 overflow-hidden">
+          <div className="h-full flex flex-col">
+            {/* File Info */}
+            <div className="p-4 bg-gray-50 border-b border-gray-200">
+              <p className="text-sm text-gray-600">{fileExplanation}</p>
+            </div>
+
+            {/* Code Content */}
+            <div className="flex-1 overflow-auto">
+              <pre className="p-4 text-sm font-mono text-gray-800 whitespace-pre-wrap">
+                <code className={`language-${getLanguage(filePath)}`}>
+                  {fileContent}
+                </code>
+              </pre>
+            </div>
+          </div>
+        </div>
+
+        {/* Modal Footer */}
+        <div className="p-4 border-t border-gray-200 bg-gray-50">
+          <div className="flex justify-between items-center">
+            <span className="text-sm text-gray-500">
+              {fileContent.length} characters
+            </span>
+            <button
+              onClick={onClose}
+              className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Design Document Modal Component
+function DesignDocumentModal({ designDoc, onClose }) {
+  if (!designDoc) return null;
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-lg shadow-xl max-w-5xl w-full max-h-[90vh] flex flex-col">
+        {/* Modal Header */}
+        <div className="flex items-center justify-between p-6 border-b border-gray-200">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-blue-100 rounded-lg flex items-center justify-center">
+              <span className="text-2xl">📋</span>
+            </div>
+            <div>
+              <h3 className="text-xl font-semibold text-gray-900">{designDoc.title}</h3>
+              <p className="text-sm text-gray-600">Technical Design Document</p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-600 text-2xl font-bold"
+          >
+            ×
+          </button>
+        </div>
+
+        {/* Modal Content */}
+        <div className="flex-1 overflow-auto p-6">
+          <div className="space-y-6">
+            {/* Overview */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">📖 Overview</h4>
+              <p className="text-gray-700 leading-relaxed">{designDoc.overview}</p>
+            </div>
+
+            {/* Architecture */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">🏗️ Architecture</h4>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="bg-blue-50 p-4 rounded-lg">
+                  <h5 className="font-medium text-blue-900 mb-2">Frontend</h5>
+                  <p className="text-sm text-blue-700">{designDoc.architecture.frontend}</p>
+                </div>
+                <div className="bg-green-50 p-4 rounded-lg">
+                  <h5 className="font-medium text-green-900 mb-2">Backend</h5>
+                  <p className="text-sm text-green-700">{designDoc.architecture.backend}</p>
+                </div>
+                <div className="bg-purple-50 p-4 rounded-lg">
+                  <h5 className="font-medium text-purple-900 mb-2">Database</h5>
+                  <p className="text-sm text-purple-700">{designDoc.architecture.database}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Components */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">🧩 Components</h4>
+              <div className="space-y-3">
+                {designDoc.components.map((component, index) => (
+                  <div key={index} className="bg-gray-50 p-4 rounded-lg">
+                    <div className="flex items-start justify-between mb-2">
+                      <h5 className="font-medium text-gray-900">{component.name}</h5>
+                      <div className="flex gap-2">
+                        {component.technologies.map((tech, i) => (
+                          <span key={i} className="px-2 py-1 bg-blue-100 text-blue-700 text-xs rounded">
+                            {tech}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-sm text-gray-600 mb-2">{component.purpose}</p>
+                    {component.dependencies.length > 0 && (
+                      <p className="text-xs text-gray-500">
+                        Dependencies: {component.dependencies.join(', ')}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* User Flow */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">👤 User Flow</h4>
+              <div className="space-y-2">
+                {designDoc.userFlow.map((step, index) => (
+                  <div key={index} className="flex items-start gap-4 p-3 bg-gray-50 rounded-lg">
+                    <div className="w-8 h-8 bg-blue-100 text-blue-700 rounded-full flex items-center justify-center text-sm font-medium">
+                      {step.step}
+                    </div>
+                    <div className="flex-1">
+                      <p className="font-medium text-gray-900">{step.action}</p>
+                      <p className="text-sm text-gray-600">{step.result}</p>
+                      <p className="text-xs text-gray-500 mt-1">Component: {step.component}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* File Structure */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">📁 File Structure</h4>
+              <div className="space-y-2">
+                {designDoc.fileStructure.map((file, index) => (
+                  <div key={index} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
+                    <span className="text-lg">📄</span>
+                    <div className="flex-1">
+                      <p className="font-mono text-sm font-medium text-gray-900">{file.path}</p>
+                      <p className="text-sm text-gray-600">{file.purpose}</p>
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {file.keyFeatures.map((feature, i) => (
+                          <span key={i} className="px-2 py-1 bg-green-100 text-green-700 text-xs rounded">
+                            {feature}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Learning Objectives */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">🎯 Learning Objectives</h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {designDoc.learningObjectives.map((objective, index) => (
+                  <div key={index} className="flex items-start gap-3 p-3 bg-yellow-50 rounded-lg">
+                    <span className="text-lg">✅</span>
+                    <p className="text-sm text-gray-700">{objective}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Modal Footer */}
+        <div className="p-6 border-t border-gray-200 bg-gray-50">
+          <div className="flex justify-between items-center">
+            <p className="text-sm text-gray-500">
+              This design document outlines the technical approach for building your application
+            </p>
+            <button
+              onClick={onClose}
+              className="px-6 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+            >
+              Start Building
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
