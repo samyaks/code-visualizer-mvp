@@ -15,6 +15,10 @@ export default function CodeVisualizerApp() {
   const [showFileModal, setShowFileModal] = useState(false);
   const [designDocument, setDesignDocument] = useState(null);
   const [showDesignModal, setShowDesignModal] = useState(false);
+  const [repoUrl, setRepoUrl] = useState('');
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [repoAnalysis, setRepoAnalysis] = useState(null);
+  const [showRepoModal, setShowRepoModal] = useState(false);
 
   // Start new project
   const startNewProject = async () => {
@@ -161,6 +165,23 @@ export default function CodeVisualizerApp() {
           console.log('🔍 DEBUG: Design document received:', data.designDoc);
           setDesignDocument(data.designDoc);
           setShowDesignModal(true);
+        } else if (data.type === 'repo-analysis') {
+          console.log('🔍 DEBUG: Repository analysis update:', data.analysis);
+          setAiThinking(data.analysis);
+          setCurrentPhase(data.phase || 'Analyzing Repository');
+        } else if (data.type === 'repo-analysis-complete') {
+          console.log('🔍 DEBUG: Repository analysis completed:', data.analysis);
+          setRepoAnalysis(data.analysis);
+          setShowRepoModal(true);
+          setIsAnalyzing(false);
+          setAiThinking('');
+          setCurrentPhase('');
+        } else if (data.type === 'repo-analysis-error') {
+          console.error('Repository analysis error:', data.error);
+          alert('Repository analysis failed: ' + data.error);
+          setIsAnalyzing(false);
+          setAiThinking('');
+          setCurrentPhase('');
         } else if (data.type === 'completed') {
           console.log('AI building completed');
           setIsBuilding(false);
@@ -266,6 +287,43 @@ export default function CodeVisualizerApp() {
     setSelectedFile(null);
   };
 
+  // Analyze GitHub repository
+  const analyzeRepository = async () => {
+    if (!repoUrl.trim()) return;
+
+    setIsAnalyzing(true);
+
+    try {
+      const response = await fetch('http://localhost:3001/api/analyze-repo', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          repoUrl: repoUrl.trim(),
+          analysisType: 'overview'
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to start repository analysis');
+      }
+
+      const { projectId, project } = await response.json();
+      setActiveProject(projectId);
+      setProjects(prev => new Map(prev).set(projectId, project));
+
+      console.log('Repository analysis started for:', repoUrl);
+
+    } catch (error) {
+      console.error('Error starting repository analysis:', error);
+      alert('Failed to analyze repository. Please try again.');
+      setIsAnalyzing(false);
+    }
+
+    setRepoUrl('');
+  };
+
   const currentProject = activeProject ? projects.get(activeProject) : null;
 
   return (
@@ -315,6 +373,29 @@ export default function CodeVisualizerApp() {
               className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isBuilding ? 'Building...' : 'Start Building'}
+            </button>
+          </div>
+        </div>
+
+        {/* Repository Analysis Input */}
+        <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
+          <h3 className="text-lg font-semibold text-gray-900 mb-4">Or Analyze Existing Repository</h3>
+          <div className="flex gap-4">
+            <input
+              type="text"
+              value={repoUrl}
+              onChange={(e) => setRepoUrl(e.target.value)}
+              placeholder="Enter GitHub repository URL (e.g., https://github.com/facebook/react)"
+              className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
+              disabled={isAnalyzing}
+              onKeyPress={(e) => e.key === 'Enter' && analyzeRepository()}
+            />
+            <button
+              onClick={analyzeRepository}
+              disabled={isAnalyzing || !repoUrl.trim()}
+              className="px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isAnalyzing ? 'Analyzing...' : 'Analyze Repo'}
             </button>
           </div>
         </div>
@@ -408,6 +489,14 @@ export default function CodeVisualizerApp() {
           <DesignDocumentModal 
             designDoc={designDocument} 
             onClose={() => setShowDesignModal(false)} 
+          />
+        )}
+
+        {/* Repository Analysis Modal */}
+        {showRepoModal && repoAnalysis && (
+          <RepositoryAnalysisModal 
+            analysis={repoAnalysis} 
+            onClose={() => setShowRepoModal(false)} 
           />
         )}
       </div>
@@ -839,6 +928,195 @@ function DesignDocumentModal({ designDoc, onClose }) {
               className="px-6 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
             >
               Start Building
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Repository Analysis Modal Component
+function RepositoryAnalysisModal({ analysis, onClose }) {
+  if (!analysis) return null;
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-lg shadow-xl max-w-6xl w-full max-h-[90vh] flex flex-col">
+        {/* Modal Header */}
+        <div className="flex items-center justify-between p-6 border-b border-gray-200">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-green-100 rounded-lg flex items-center justify-center">
+              <span className="text-2xl">🔍</span>
+            </div>
+            <div>
+              <h3 className="text-xl font-semibold text-gray-900">{analysis.title}</h3>
+              <p className="text-sm text-gray-600">Repository Analysis</p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-600 text-2xl font-bold"
+          >
+            ×
+          </button>
+        </div>
+
+        {/* Modal Content */}
+        <div className="flex-1 overflow-auto p-6">
+          <div className="space-y-6">
+            {/* Overview */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">📖 Overview</h4>
+              <p className="text-gray-700 leading-relaxed">{analysis.overview}</p>
+            </div>
+
+            {/* Tech Stack */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">🛠️ Technology Stack</h4>
+              <div className="flex flex-wrap gap-2">
+                {analysis.techStack?.map((tech, index) => (
+                  <span key={index} className="px-3 py-1 bg-blue-100 text-blue-700 rounded-full text-sm">
+                    {tech}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Architecture */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">🏗️ Architecture</h4>
+              <div className="bg-gray-50 p-4 rounded-lg">
+                <h5 className="font-medium text-gray-900 mb-2">{analysis.architecture?.type}</h5>
+                <p className="text-sm text-gray-600">{analysis.architecture?.description}</p>
+              </div>
+            </div>
+
+            {/* Key Components */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">🧩 Key Components</h4>
+              <div className="space-y-3">
+                {analysis.keyComponents?.map((component, index) => (
+                  <div key={index} className="bg-gray-50 p-4 rounded-lg">
+                    <div className="flex items-start justify-between mb-2">
+                      <h5 className="font-medium text-gray-900">{component.name}</h5>
+                      <div className="flex gap-2">
+                        {component.files?.map((file, i) => (
+                          <span key={i} className="px-2 py-1 bg-green-100 text-green-700 text-xs rounded">
+                            {file}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-sm text-gray-600 mb-2">{component.purpose}</p>
+                    {component.dependencies?.length > 0 && (
+                      <p className="text-xs text-gray-500">
+                        Dependencies: {component.dependencies.join(', ')}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* File Structure */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">📁 File Structure</h4>
+              <div className="space-y-2">
+                {analysis.fileStructure?.map((item, index) => (
+                  <div key={index} className="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
+                    <span className="text-lg">📄</span>
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2 mb-1">
+                        <p className="font-mono text-sm font-medium text-gray-900">{item.path}</p>
+                        <span className={`px-2 py-1 text-xs rounded ${
+                          item.importance === 'high' ? 'bg-red-100 text-red-700' :
+                          item.importance === 'medium' ? 'bg-yellow-100 text-yellow-700' :
+                          'bg-gray-100 text-gray-700'
+                        }`}>
+                          {item.importance}
+                        </span>
+                      </div>
+                      <p className="text-sm text-gray-600">{item.purpose}</p>
+                      {item.keyFiles?.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-2">
+                          {item.keyFiles.map((file, i) => (
+                            <span key={i} className="px-2 py-1 bg-blue-100 text-blue-700 text-xs rounded">
+                              {file}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Design Patterns */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">🎨 Design Patterns</h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {analysis.patterns?.map((pattern, index) => (
+                  <div key={index} className="flex items-start gap-3 p-3 bg-purple-50 rounded-lg">
+                    <span className="text-lg">🔧</span>
+                    <p className="text-sm text-gray-700">{pattern}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Learning Opportunities */}
+            <div>
+              <h4 className="text-lg font-semibold text-gray-900 mb-3">🎯 Learning Opportunities</h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {analysis.learningOpportunities?.map((opportunity, index) => (
+                  <div key={index} className="flex items-start gap-3 p-3 bg-yellow-50 rounded-lg">
+                    <span className="text-lg">✅</span>
+                    <p className="text-sm text-gray-700">{opportunity}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Complexity & Recommendations */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <h4 className="text-lg font-semibold text-gray-900 mb-3">📊 Complexity Level</h4>
+                <div className={`p-3 rounded-lg ${
+                  analysis.complexity === 'beginner' ? 'bg-green-50 text-green-700' :
+                  analysis.complexity === 'intermediate' ? 'bg-yellow-50 text-yellow-700' :
+                  'bg-red-50 text-red-700'
+                }`}>
+                  <span className="font-medium capitalize">{analysis.complexity}</span>
+                </div>
+              </div>
+              <div>
+                <h4 className="text-lg font-semibold text-gray-900 mb-3">💡 Recommendations</h4>
+                <div className="space-y-2">
+                  {analysis.recommendations?.map((rec, index) => (
+                    <div key={index} className="flex items-start gap-2 p-2 bg-blue-50 rounded">
+                      <span className="text-sm">💡</span>
+                      <p className="text-sm text-gray-700">{rec}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Modal Footer */}
+        <div className="p-6 border-t border-gray-200 bg-gray-50">
+          <div className="flex justify-between items-center">
+            <p className="text-sm text-gray-500">
+              This analysis helps you understand the structure and patterns of real-world codebases
+            </p>
+            <button
+              onClick={onClose}
+              className="px-6 py-2 bg-green-600 text-white rounded hover:bg-green-700 transition-colors"
+            >
+              Close Analysis
             </button>
           </div>
         </div>

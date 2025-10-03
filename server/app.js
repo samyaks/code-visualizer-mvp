@@ -152,6 +152,64 @@ app.post('/api/projects/:projectId/commits/:commitId/feedback', async (req, res)
   }
 });
 
+// Analyze GitHub repository
+app.post('/api/analyze-repo', async (req, res) => {
+  try {
+    const { repoUrl, analysisType } = req.body;
+
+    if (!repoUrl) {
+      return res.status(400).json({ error: 'Repository URL is required' });
+    }
+
+    console.log(`🔍 Analyzing repository: ${repoUrl}`);
+
+    // Extract owner and repo from URL
+    const repoMatch = repoUrl.match(/github\.com\/([^\/]+)\/([^\/]+)/);
+    if (!repoMatch) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL' });
+    }
+
+    const [, owner, repo] = repoMatch;
+    const projectId = uuidv4();
+
+    // Create project for repository analysis
+    const project = {
+      id: projectId,
+      type: 'github-analysis',
+      repoUrl,
+      owner,
+      repo,
+      analysisType: analysisType || 'overview',
+      createdAt: new Date().toISOString(),
+      files: {},
+      commits: [],
+      userFeedback: {},
+      visualization: {
+        fileTree: [],
+        connections: [],
+        highlights: []
+      }
+    };
+
+    await saveProject(projectId, project);
+
+    // Start repository analysis
+    analyzeRepository(projectId, owner, repo, analysisType).catch(error => {
+      console.error('❌ Repository analysis failed:', error);
+    });
+
+    res.json({
+      projectId,
+      project,
+      message: 'Repository analysis started'
+    });
+
+  } catch (error) {
+    console.error('❌ Error starting repository analysis:', error);
+    res.status(500).json({ error: 'Failed to start repository analysis' });
+  }
+});
+
 // Get real-time updates (SSE)
 app.get('/api/projects/:projectId/stream', (req, res) => {
   const { projectId } = req.params;
@@ -473,6 +531,173 @@ async function generateDesignDocument(request, project, projectId) {
       ]
     };
   }
+}
+
+async function analyzeRepository(projectId, owner, repo, analysisType) {
+  console.log(`🔍 Starting repository analysis for ${owner}/${repo}`);
+
+  try {
+    // Send initial analysis message
+    broadcastToProject(projectId, {
+      type: 'repo-analysis',
+      phase: 'Analyzing Repository',
+      analysis: `Starting analysis of ${owner}/${repo}...\n\n`
+    });
+
+    const response = await anthropic.messages.create({
+      model: "claude-3-haiku-20240307",
+      max_tokens: 2000,
+      stream: true,
+      messages: [{
+        role: "user",
+        content: `You are a senior software architect. Analyze this GitHub repository: ${owner}/${repo}
+
+        Provide a comprehensive analysis including:
+        - Repository overview and purpose
+        - Technology stack and architecture
+        - Key components and their relationships
+        - File structure and organization
+        - Code patterns and best practices used
+        - Learning opportunities for developers
+
+        Return a JSON object with this structure:
+        {
+          "title": "Repository Analysis: repo-name",
+          "overview": "What this repository does and its purpose",
+          "techStack": ["technology1", "technology2", "technology3"],
+          "architecture": {
+            "type": "Architecture pattern used",
+            "description": "How the system is organized"
+          },
+          "keyComponents": [
+            {
+              "name": "Component Name",
+              "purpose": "What this component does",
+              "files": ["file1.js", "file2.js"],
+              "dependencies": ["other components"]
+            }
+          ],
+          "fileStructure": [
+            {
+              "path": "src/components/",
+              "purpose": "What this directory contains",
+              "keyFiles": ["file1.js", "file2.js"],
+              "importance": "high/medium/low"
+            }
+          ],
+          "patterns": [
+            "Design patterns used in this codebase"
+          ],
+          "learningOpportunities": [
+            "What developers can learn from this repository"
+          ],
+          "complexity": "beginner/intermediate/advanced",
+          "recommendations": [
+            "Suggestions for understanding this codebase"
+          ]
+        }
+
+        Focus on making this educational and helping developers understand how real-world projects are structured.`
+      }]
+    });
+
+    let fullResponse = '';
+    
+    for await (const chunk of response) {
+      if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
+        fullResponse += chunk.delta.text;
+        
+        // Broadcast the streaming response
+        broadcastToProject(projectId, {
+          type: 'repo-analysis',
+          phase: 'Analyzing Repository',
+          analysis: fullResponse
+        });
+      }
+    }
+
+    console.log('🔍 DEBUG: Full repository analysis response:', fullResponse);
+    
+    // Parse the JSON response
+    const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        let cleanedJson = jsonMatch[0];
+        cleanedJson = cleanedJson.replace(/`/g, '\\`');
+        cleanedJson = cleanedJson.replace(/\\`([^`]*)\\\`/g, '`$1`');
+        
+        const analysis = JSON.parse(cleanedJson);
+        console.log('🔍 DEBUG: Parsed repository analysis:', analysis);
+        
+        // Update project with analysis
+        const project = await loadProject(projectId);
+        if (project) {
+          project.analysis = analysis;
+          project.visualization = generateRepoVisualization(analysis);
+          await saveProject(projectId, project);
+          
+          // Broadcast final analysis
+          broadcastToProject(projectId, {
+            type: 'repo-analysis-complete',
+            analysis: analysis,
+            project: project
+          });
+        }
+        
+        return analysis;
+      } catch (parseError) {
+        console.error('❌ JSON parsing error:', parseError);
+        throw new Error('Failed to parse repository analysis response');
+      }
+    } else {
+      throw new Error('No valid JSON found in analysis response');
+    }
+  } catch (error) {
+    console.error('❌ Error analyzing repository:', error);
+    broadcastToProject(projectId, {
+      type: 'repo-analysis-error',
+      error: 'Failed to analyze repository'
+    });
+    throw error;
+  }
+}
+
+function generateRepoVisualization(analysis) {
+  const fileTree = [];
+  const connections = [];
+  
+  // Generate file tree from file structure
+  if (analysis.fileStructure) {
+    analysis.fileStructure.forEach(item => {
+      fileTree.push({
+        path: item.path,
+        type: item.path.endsWith('/') ? 'directory' : 'file',
+        importance: item.importance,
+        purpose: item.purpose
+      });
+    });
+  }
+  
+  // Generate connections between components
+  if (analysis.keyComponents) {
+    analysis.keyComponents.forEach(component => {
+      if (component.dependencies) {
+        component.dependencies.forEach(dep => {
+          connections.push({
+            from: component.name,
+            to: dep,
+            type: 'dependency'
+          });
+        });
+      }
+    });
+  }
+  
+  return {
+    fileTree,
+    connections,
+    highlights: analysis.keyComponents?.map(c => c.name) || []
+  };
 }
 
 async function planImplementation(request, project, projectId) {
