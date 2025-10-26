@@ -1,19 +1,12 @@
 // Code Visualizer Backend Server
-require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs').promises;
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
-const Anthropic = require('@anthropic-ai/sdk');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
-
-// Initialize Claude client
-const anthropic = new Anthropic({
-  apiKey: process.env.CLAUDE_API_KEY,
-});
 
 // Middleware
 app.use(cors());
@@ -36,6 +29,28 @@ async function initializeStorage() {
 const projectConnections = {};
 
 // API Routes
+
+// Analyze repository
+app.post('/api/analyze', async (req, res) => {
+  try {
+    const { repoUrl } = req.body;
+
+    if (!repoUrl) {
+      return res.status(400).json({ error: 'Repository URL is required' });
+    }
+
+    console.log(`🔍 Analyzing repository: ${repoUrl}`);
+
+    // Mock repository analysis (in real version would clone/fetch repo)
+    const analysis = await analyzeRepository(repoUrl);
+
+    res.json(analysis);
+
+  } catch (error) {
+    console.error('❌ Error analyzing repository:', error);
+    res.status(500).json({ error: 'Failed to analyze repository' });
+  }
+});
 
 // Create new project
 app.post('/api/projects', async (req, res) => {
@@ -108,11 +123,8 @@ app.post('/api/projects/:projectId/build', async (req, res) => {
     console.log(`🤖 Starting AI build for project ${projectId}: "${request}"`);
 
     // Start the AI building process (async)
-    console.log("🔍 DEBUG: About to call processAIBuildRequest");
-      processAIBuildRequest(projectId, request, project).catch(error => {
-    console.error("🔍 DEBUG: processAIBuildRequest failed:", error);
-    });
-    console.log("🔍 DEBUG: processAIBuildRequest call completed");
+    processAIBuildRequest(projectId, request, project);
+
     res.json({
       message: 'AI building process started',
       status: 'building'
@@ -152,126 +164,31 @@ app.post('/api/projects/:projectId/commits/:commitId/feedback', async (req, res)
   }
 });
 
-// Analyze GitHub repository
-app.post('/api/analyze-repo', async (req, res) => {
-  try {
-    const { repoUrl, analysisType } = req.body;
-
-    if (!repoUrl) {
-      return res.status(400).json({ error: 'Repository URL is required' });
-    }
-
-    console.log(`🔍 Analyzing repository: ${repoUrl}`);
-
-    // Extract owner and repo from URL
-    const repoMatch = repoUrl.match(/github\.com\/([^\/]+)\/([^\/]+)/);
-    if (!repoMatch) {
-      return res.status(400).json({ error: 'Invalid GitHub repository URL' });
-    }
-
-    const [, owner, repo] = repoMatch;
-    const projectId = uuidv4();
-
-    // Create project for repository analysis
-    const project = {
-      id: projectId,
-      type: 'github-analysis',
-      repoUrl,
-      owner,
-      repo,
-      analysisType: analysisType || 'overview',
-      createdAt: new Date().toISOString(),
-      files: {},
-      commits: [],
-      userFeedback: {},
-      visualization: {
-        fileTree: [],
-        connections: [],
-        highlights: []
-      }
-    };
-
-    await saveProject(projectId, project);
-
-    // Start repository analysis
-    analyzeRepository(projectId, owner, repo, analysisType).catch(error => {
-      console.error('❌ Repository analysis failed:', error);
-    });
-
-    res.json({
-      projectId,
-      project,
-      message: 'Repository analysis started'
-    });
-
-  } catch (error) {
-    console.error('❌ Error starting repository analysis:', error);
-    res.status(500).json({ error: 'Failed to start repository analysis' });
-  }
-});
-
 // Get real-time updates (SSE)
 app.get('/api/projects/:projectId/stream', (req, res) => {
   const { projectId } = req.params;
-  
-  console.log(`🔍 DEBUG: SSE connection request for project: ${projectId}`);
 
-  // Essential SSE headers
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Cache-Control',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+    'Access-Control-Allow-Headers': 'Cache-Control'
   });
 
-  // Send initial connection confirmation
-  const initialMessage = `data: ${JSON.stringify({ type: 'connected', projectId })}\n\n`;
-  res.write(initialMessage);
-  console.log(`🔍 DEBUG: Sent initial SSE message for project: ${projectId}`);
+  res.write(`data: ${JSON.stringify({ type: 'connected', projectId })}\n\n`);
 
-  // Store connection for broadcasting
   if (!projectConnections[projectId]) {
     projectConnections[projectId] = [];
   }
   projectConnections[projectId].push(res);
-  console.log(`🔍 DEBUG: Stored SSE connection for project: ${projectId}`);
 
-  // Keep connection alive with proper SSE format
-  const heartbeat = setInterval(() => {
-    try {
-      const heartbeatMessage = `data: ${JSON.stringify({ type: 'heartbeat' })}\n\n`;
-      res.write(heartbeatMessage);
-    } catch (error) {
-      console.log('🔍 DEBUG: Heartbeat failed, connection closed');
-      clearInterval(heartbeat);
-    }
-  }, 30000);
-
-  // Cleanup on disconnect
   req.on('close', () => {
-    console.log(`🔍 DEBUG: SSE client disconnected for project: ${projectId}`);
-    clearInterval(heartbeat);
     const connections = projectConnections[projectId] || [];
     const index = connections.indexOf(res);
     if (index !== -1) {
       connections.splice(index, 1);
     }
-  });
-
-  req.on('error', (error) => {
-    console.log(`🔍 DEBUG: SSE connection error for project ${projectId}:`, error);
-    clearInterval(heartbeat);
-  });
-});
-
-// Add root route to prevent HTML error page
-app.get('/', (req, res) => {
-  res.json({ 
-    message: 'Code Visualizer API Server',
-    status: 'running',
-    endpoints: ['/api/projects', '/api/projects/:id/build']
   });
 });
 
@@ -296,16 +213,12 @@ async function loadProject(projectId) {
 
 function broadcastToProject(projectId, data) {
   const connections = projectConnections[projectId] || [];
-  console.log(`🔍 DEBUG: Broadcasting to ${connections.length} connections for project ${projectId}:`, data);
-  
   const message = `data: ${JSON.stringify(data)}\n\n`;
 
   connections.forEach((res, index) => {
     try {
       res.write(message);
-      console.log(`🔍 DEBUG: Sent message to connection ${index}`);
     } catch (error) {
-      console.log(`🔍 DEBUG: Failed to send to connection ${index}:`, error);
       connections.splice(index, 1);
     }
   });
@@ -315,32 +228,15 @@ function broadcastToProject(projectId, data) {
 async function processAIBuildRequest(projectId, request, project) {
   try {
     console.log(`🤖 Processing: "${request}" for project ${projectId}`);
-    
-    // First, generate a technical design document
-    console.log("🔍 DEBUG: About to generate design document");
-    const designDoc = await generateDesignDocument(request, project, projectId);
-    console.log("🔍 DEBUG: Design document completed:", designDoc);
-    
-    // Update project with design document
-    project.designDocument = designDoc;
-    await saveProject(projectId, project);
-    
-    // Broadcast design document
-    broadcastToProject(projectId, {
-      type: 'design-document',
-      designDoc: designDoc
-    });
-    
-    console.log("🔍 DEBUG: About to plan implementation");
-    const plan = await planImplementation(request, project, projectId);
-    console.log("🔍 DEBUG: Plan completed:", plan);
+
+    const plan = await planImplementation(request, project);
 
     for (let i = 0; i < plan.steps.length; i++) {
       const step = plan.steps[i];
 
       console.log(`📝 Executing step ${i + 1}/${plan.steps.length}: ${step.description}`);
 
-      const result = await executeStep(step, project, projectId);
+      const result = await executeStep(step, project);
 
       const commit = {
         id: uuidv4(),
@@ -392,532 +288,82 @@ async function processAIBuildRequest(projectId, request, project) {
   }
 }
 
-async function generateDesignDocument(request, project, projectId) {
-  console.log(`📋 Generating design document for: "${request}"`);
-
-  try {
-    // Send initial design document message
-    broadcastToProject(projectId, {
-      type: 'ai-designing',
-      phase: 'Creating Technical Design',
-      design: 'Analyzing your request and creating a technical design document...\n\n'
-    });
-
-    const response = await anthropic.messages.create({
-      model: "claude-3-haiku-20240307",
-      max_tokens: 1500,
-      stream: true,
-      messages: [{
-        role: "user",
-        content: `You are a senior software architect. Create a comprehensive technical design document for this web application request: "${request}"
-
-        Return a JSON object with this structure:
-        {
-          "title": "Project Title",
-          "overview": "Brief description of what we're building",
-          "architecture": {
-            "frontend": "Description of frontend components and technologies",
-            "backend": "Description of backend components (if needed)",
-            "database": "Description of data storage (if needed)"
-          },
-          "components": [
-            {
-              "name": "Component Name",
-              "purpose": "What this component does",
-              "technologies": ["HTML", "CSS", "JavaScript"],
-              "dependencies": ["Other components this depends on"]
-            }
-          ],
-          "userFlow": [
-            {
-              "step": 1,
-              "action": "User action",
-              "result": "What happens",
-              "component": "Which component handles this"
-            }
-          ],
-          "fileStructure": [
-            {
-              "path": "filename.html",
-              "purpose": "What this file does",
-              "keyFeatures": ["Feature 1", "Feature 2"]
-            }
-          ],
-          "learningObjectives": [
-            "What the user will learn from this project"
-          ]
-        }
-
-        Focus on teaching web development fundamentals and breaking down the project into understandable components.`
-      }]
-    });
-
-    let fullResponse = '';
-    
-    for await (const chunk of response) {
-      if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
-        fullResponse += chunk.delta.text;
-        
-        // Broadcast the streaming response
-        broadcastToProject(projectId, {
-          type: 'ai-designing',
-          phase: 'Creating Technical Design',
-          design: fullResponse
-        });
-      }
-    }
-
-    console.log('🔍 DEBUG: Full Claude design response:', fullResponse);
-    
-    // Parse the JSON response - handle backticks and template literals
-    const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        // Clean up the JSON by escaping backticks and fixing template literals
-        let cleanedJson = jsonMatch[0];
-        cleanedJson = cleanedJson.replace(/`/g, '\\`');
-        cleanedJson = cleanedJson.replace(/\\`([^`]*)\\\`/g, '`$1`');
-        
-        const designDoc = JSON.parse(cleanedJson);
-        console.log('🔍 DEBUG: Parsed design document:', designDoc);
-        return designDoc;
-      } catch (parseError) {
-        console.error('❌ JSON parsing error:', parseError);
-        console.log('🔍 DEBUG: Raw response that failed to parse:', fullResponse);
-        throw new Error('Failed to parse Claude response as JSON');
-      }
-    } else {
-      throw new Error('No valid JSON found in Claude response');
-    }
-  } catch (error) {
-    console.error('❌ Error calling Claude API for design document:', error);
-    // Fallback to mock design document
-    console.log('🔄 Falling back to mock design document');
-    return {
-      title: "Web Application",
-      overview: "A web application built with HTML, CSS, and JavaScript",
-      architecture: {
-        frontend: "HTML for structure, CSS for styling, JavaScript for interactivity",
-        backend: "No backend required for this project",
-        database: "No database required for this project"
-      },
-      components: [
-        {
-          name: "Main Page",
-          purpose: "The primary interface users interact with",
-          technologies: ["HTML", "CSS", "JavaScript"],
-          dependencies: []
-        }
-      ],
-      userFlow: [
-        {
-          step: 1,
-          action: "User opens the application",
-          result: "Application loads and displays interface",
-          component: "Main Page"
-        }
-      ],
-      fileStructure: [
-        {
-          path: "index.html",
-          purpose: "Main HTML structure",
-          keyFeatures: ["Basic HTML structure", "Content organization"]
-        }
-      ],
-      learningObjectives: [
-        "Learn HTML structure and semantics",
-        "Understand CSS styling and layout",
-        "Practice JavaScript interactivity"
-      ]
-    };
-  }
-}
-
-async function analyzeRepository(projectId, owner, repo, analysisType) {
-  console.log(`🔍 Starting repository analysis for ${owner}/${repo}`);
-
-  try {
-    // Send initial analysis message
-    broadcastToProject(projectId, {
-      type: 'repo-analysis',
-      phase: 'Analyzing Repository',
-      analysis: `Starting analysis of ${owner}/${repo}...\n\n`
-    });
-
-    const response = await anthropic.messages.create({
-      model: "claude-3-haiku-20240307",
-      max_tokens: 2000,
-      stream: true,
-      messages: [{
-        role: "user",
-        content: `You are a senior software architect. Analyze this GitHub repository: ${owner}/${repo}
-
-        Provide a comprehensive analysis including:
-        - Repository overview and purpose
-        - Technology stack and architecture
-        - Key components and their relationships
-        - File structure and organization
-        - Code patterns and best practices used
-        - Learning opportunities for developers
-
-        Return a JSON object with this structure:
-        {
-          "title": "Repository Analysis: repo-name",
-          "overview": "What this repository does and its purpose",
-          "techStack": ["technology1", "technology2", "technology3"],
-          "architecture": {
-            "type": "Architecture pattern used",
-            "description": "How the system is organized"
-          },
-          "keyComponents": [
-            {
-              "name": "Component Name",
-              "purpose": "What this component does",
-              "files": ["file1.js", "file2.js"],
-              "dependencies": ["other components"]
-            }
-          ],
-          "fileStructure": [
-            {
-              "path": "src/components/",
-              "purpose": "What this directory contains",
-              "keyFiles": ["file1.js", "file2.js"],
-              "importance": "high/medium/low"
-            }
-          ],
-          "patterns": [
-            "Design patterns used in this codebase"
-          ],
-          "learningOpportunities": [
-            "What developers can learn from this repository"
-          ],
-          "complexity": "beginner/intermediate/advanced",
-          "recommendations": [
-            "Suggestions for understanding this codebase"
-          ]
-        }
-
-        Focus on making this educational and helping developers understand how real-world projects are structured.`
-      }]
-    });
-
-    let fullResponse = '';
-    
-    for await (const chunk of response) {
-      if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
-        fullResponse += chunk.delta.text;
-        
-        // Broadcast the streaming response
-        broadcastToProject(projectId, {
-          type: 'repo-analysis',
-          phase: 'Analyzing Repository',
-          analysis: fullResponse
-        });
-      }
-    }
-
-    console.log('🔍 DEBUG: Full repository analysis response:', fullResponse);
-    
-    // Parse the JSON response
-    const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        let cleanedJson = jsonMatch[0];
-        cleanedJson = cleanedJson.replace(/`/g, '\\`');
-        cleanedJson = cleanedJson.replace(/\\`([^`]*)\\\`/g, '`$1`');
-        
-        const analysis = JSON.parse(cleanedJson);
-        console.log('🔍 DEBUG: Parsed repository analysis:', analysis);
-        
-        // Update project with analysis
-        const project = await loadProject(projectId);
-        if (project) {
-          project.analysis = analysis;
-          project.visualization = generateRepoVisualization(analysis);
-          await saveProject(projectId, project);
-          
-          // Broadcast final analysis
-          broadcastToProject(projectId, {
-            type: 'repo-analysis-complete',
-            analysis: analysis,
-            project: project
-          });
-        }
-        
-        return analysis;
-      } catch (parseError) {
-        console.error('❌ JSON parsing error:', parseError);
-        throw new Error('Failed to parse repository analysis response');
-      }
-    } else {
-      throw new Error('No valid JSON found in analysis response');
-    }
-  } catch (error) {
-    console.error('❌ Error analyzing repository:', error);
-    broadcastToProject(projectId, {
-      type: 'repo-analysis-error',
-      error: 'Failed to analyze repository'
-    });
-    throw error;
-  }
-}
-
-function generateRepoVisualization(analysis) {
-  const fileTree = [];
-  const connections = [];
-  
-  // Generate file tree from file structure
-  if (analysis.fileStructure) {
-    analysis.fileStructure.forEach(item => {
-      fileTree.push({
-        path: item.path,
-        type: item.path.endsWith('/') ? 'directory' : 'file',
-        importance: item.importance,
-        purpose: item.purpose
-      });
-    });
-  }
-  
-  // Generate connections between components
-  if (analysis.keyComponents) {
-    analysis.keyComponents.forEach(component => {
-      if (component.dependencies) {
-        component.dependencies.forEach(dep => {
-          connections.push({
-            from: component.name,
-            to: dep,
-            type: 'dependency'
-          });
-        });
-      }
-    });
-  }
-  
-  return {
-    fileTree,
-    connections,
-    highlights: analysis.keyComponents?.map(c => c.name) || []
-  };
-}
-
-async function planImplementation(request, project, projectId) {
+async function planImplementation(request, project) {
   console.log(`🧠 Planning implementation for: "${request}"`);
 
-  try {
-    // Send initial planning message
-    broadcastToProject(projectId, {
-      type: 'ai-planning',
-      phase: 'Planning Implementation',
-      plan: 'Starting to analyze your request and break it down into teachable steps...\n\n'
-    });
+  const requestLower = request.toLowerCase();
+  let steps = [];
 
-    const response = await anthropic.messages.create({
-      model: "claude-3-haiku-20240307",
-      max_tokens: 1000,
-      stream: true,
-      messages: [{
-        role: "user",
-        content: `You are a coding tutor. Break down this request into 3-5 teachable steps for building a web application: "${request}"
-
-        Return a JSON object with this structure:
-        {
-          "steps": [
-            {
-              "description": "Step description",
-              "goal": "What this step accomplishes",
-              "concepts": ["concept1", "concept2", "concept3"]
-            }
-          ],
-          "reasoning": "Why this approach is good for learning",
-          "estimatedCommits": 3
-        }
-
-        Focus on teaching web development fundamentals (HTML, CSS, JavaScript) in a logical order.`
-      }]
-    });
-
-    let fullResponse = '';
-    
-    for await (const chunk of response) {
-      if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
-        fullResponse += chunk.delta.text;
-        
-        // Broadcast the streaming response
-        broadcastToProject(projectId, {
-          type: 'ai-planning',
-          phase: 'Planning Implementation',
-          plan: fullResponse
-        });
+  if (requestLower.includes('todo') || requestLower.includes('task')) {
+    steps = [
+      {
+        description: 'Create HTML structure for todo app',
+        goal: 'Set up the basic webpage layout',
+        concepts: ['HTML', 'DOM structure', 'semantic markup']
+      },
+      {
+        description: 'Add CSS styling for todo interface',
+        goal: 'Make the app look clean and user-friendly',
+        concepts: ['CSS', 'styling', 'responsive design']
+      },
+      {
+        description: 'Implement JavaScript functionality',
+        goal: 'Add interactive features for managing todos',
+        concepts: ['JavaScript', 'event handling', 'DOM manipulation']
       }
-    }
-
-    console.log('🔍 DEBUG: Full Claude response:', fullResponse);
-    
-    // Parse the JSON response - handle backticks and template literals
-    const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        // Clean up the JSON by escaping backticks and fixing template literals
-        let cleanedJson = jsonMatch[0];
-        cleanedJson = cleanedJson.replace(/`/g, '\\`');
-        cleanedJson = cleanedJson.replace(/\\`([^`]*)\\\`/g, '`$1`');
-        
-        const plan = JSON.parse(cleanedJson);
-        console.log('🔍 DEBUG: Parsed plan:', plan);
-        return plan;
-      } catch (parseError) {
-        console.error('❌ JSON parsing error:', parseError);
-        console.log('🔍 DEBUG: Raw response that failed to parse:', fullResponse);
-        throw new Error('Failed to parse Claude response as JSON');
+    ];
+  } else {
+    steps = [
+      {
+        description: 'Initialize project structure',
+        goal: 'Create the foundation files for the web application',
+        concepts: ['project structure', 'HTML', 'CSS', 'JavaScript']
+      },
+      {
+        description: 'Build main application interface',
+        goal: 'Create the primary user interface',
+        concepts: ['UI design', 'user experience', 'responsive layout']
+      },
+      {
+        description: 'Add core functionality',
+        goal: 'Implement the main features requested',
+        concepts: ['interactive features', 'user interaction', 'application logic']
       }
-    } else {
-      throw new Error('No valid JSON found in Claude response');
-    }
-  } catch (error) {
-    console.error('❌ Error calling Claude API:', error);
-    // Fallback to mock implementation
-    console.log('🔄 Falling back to mock implementation');
-    return {
-      steps: [
-        {
-          description: 'Initialize project structure',
-          goal: 'Create the foundation files for the web application',
-          concepts: ['project structure', 'HTML', 'CSS', 'JavaScript']
-        },
-        {
-          description: 'Build main application interface',
-          goal: 'Create the primary user interface',
-          concepts: ['UI design', 'user experience', 'responsive layout']
-        },
-        {
-          description: 'Add core functionality',
-          goal: 'Implement the main features requested',
-          concepts: ['interactive features', 'user interaction', 'application logic']
-        }
-      ],
-      reasoning: 'Breaking into teachable steps',
-      estimatedCommits: 3
-    };
+    ];
   }
+
+  return { steps, reasoning: 'Breaking into teachable steps', estimatedCommits: steps.length };
 }
 
-async function executeStep(step, project, projectId) {
-  console.log(`🔍 DEBUG: Executing step with Claude: ${step.description}`);
-  
-  try {
-    // Send initial code generation message
-    broadcastToProject(projectId, {
-      type: 'ai-generating',
-      phase: 'Generating Code',
-      step: `Generating code for: ${step.description}\n\nGoal: ${step.goal}\nConcepts: ${step.concepts.join(', ')}\n\n`
-    });
-
-    const response = await anthropic.messages.create({
-      model: "claude-3-haiku-20240307",
-      max_tokens: 2000,
-      stream: true,
-      messages: [{
-        role: "user",
-        content: `You are a coding tutor. For this step: "${step.description}"
-
-        Goal: ${step.goal}
-        Concepts to teach: ${step.concepts.join(', ')}
-
-        Generate the actual code files needed for this step. Return a JSON object with this structure:
-        {
-          "files": [
-            {
-              "path": "filename.html",
-              "content": "actual HTML content",
-              "explanation": "What this file does"
-            }
-          ],
-          "explanation": {
-            "simple": "Simple explanation of what we just did",
-            "expandable": {
-              "Why this approach?": "Why we chose this approach",
-              "What other ways could work?": "Alternative approaches",
-              "How does this work technically?": "Technical explanation",
-              "What happens next?": "What we'll do next"
-            }
-          }
-        }
-
-        Generate real, working code that implements the requested functionality. Focus on clean, educational code that teaches the concepts mentioned.`
-      }]
-    });
-
-    let fullResponse = '';
-    
-    for await (const chunk of response) {
-      if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
-        fullResponse += chunk.delta.text;
-        
-        // Broadcast the streaming response
-        broadcastToProject(projectId, {
-          type: 'ai-generating',
-          phase: 'Generating Code',
-          step: fullResponse
-        });
-      }
+async function executeStep(step, project) {
+  const files = [];
+  const explanation = {
+    simple: step.description,
+    expandable: {
+      'Why this approach?': step.goal,
+      'What other ways could work?': 'There are other approaches, but this one is beginner-friendly',
+      'How does this work technically?': `This introduces: ${step.concepts.join(', ')}`,
+      'What happens next?': 'This sets up the foundation for the next features'
     }
+  };
 
-    console.log('🔍 DEBUG: Full Claude code generation response:', fullResponse);
-    
-    // Parse the JSON response - handle backticks and template literals
-    const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        // Clean up the JSON by escaping backticks and fixing template literals
-        let cleanedJson = jsonMatch[0];
-        cleanedJson = cleanedJson.replace(/`/g, '\\`');
-        cleanedJson = cleanedJson.replace(/\\`([^`]*)\\\`/g, '`$1`');
-        
-        const result = JSON.parse(cleanedJson);
-        console.log('🔍 DEBUG: Parsed code generation result:', result);
-        return result;
-      } catch (parseError) {
-        console.error('❌ JSON parsing error:', parseError);
-        console.log('🔍 DEBUG: Raw response that failed to parse:', fullResponse);
-        throw new Error('Failed to parse Claude response as JSON');
-      }
-    } else {
-      throw new Error('No valid JSON found in Claude response');
-    }
-  } catch (error) {
-    console.error('❌ Error calling Claude API for code generation:', error);
-    // Fallback to mock implementation
-    console.log('🔄 Falling back to mock code generation');
-    
-    const files = [];
-    const explanation = {
-      simple: step.description,
-      expandable: {
-        'Why this approach?': step.goal,
-        'What other ways could work?': 'There are other approaches, but this one is beginner-friendly',
-        'How does this work technically?': `This introduces: ${step.concepts.join(', ')}`,
-        'What happens next?': 'This sets up the foundation for the next features'
-      }
-    };
-
-    if (step.description.includes('HTML') || step.description.includes('structure')) {
-      files.push(generateHTMLFile(step, project));
-    }
-    if (step.description.includes('CSS') || step.description.includes('styling')) {
-      files.push(generateCSSFile(step, project));
-    }
-    if (step.description.includes('JavaScript') || step.description.includes('functionality')) {
-      files.push(generateJSFile(step, project));
-    }
-
-    if (files.length === 0) {
-      files.push(generateHTMLFile(step, project));
-      files.push(generateCSSFile(step, project));
-      files.push(generateJSFile(step, project));
-    }
-
-    return { files, explanation };
+  if (step.description.includes('HTML') || step.description.includes('structure')) {
+    files.push(generateHTMLFile(step, project));
   }
+  if (step.description.includes('CSS') || step.description.includes('styling')) {
+    files.push(generateCSSFile(step, project));
+  }
+  if (step.description.includes('JavaScript') || step.description.includes('functionality')) {
+    files.push(generateJSFile(step, project));
+  }
+
+  if (files.length === 0) {
+    files.push(generateHTMLFile(step, project));
+    files.push(generateCSSFile(step, project));
+    files.push(generateJSFile(step, project));
+  }
+
+  return { files, explanation };
 }
 
 function generateHTMLFile(step, project) {
@@ -1109,6 +555,645 @@ function generateVisualization(project) {
   };
 }
 
+// Repository Analysis Function
+async function analyzeRepository(repoUrl) {
+  console.log(`📊 Analyzing repository structure for: ${repoUrl}`);
+
+  // Extract owner and repo from GitHub URL
+  const urlParts = repoUrl.replace('.git', '').split('/');
+  const owner = urlParts[urlParts.length - 2];
+  const repoName = urlParts[urlParts.length - 1];
+
+  if (!owner || !repoName || !repoUrl.includes('github.com')) {
+    throw new Error('Please provide a valid GitHub repository URL');
+  }
+
+  try {
+    // Fetch repository data from GitHub API
+    const repoData = await fetchGitHubRepository(owner, repoName);
+    return repoData;
+  } catch (error) {
+    console.error('Error fetching from GitHub API:', error);
+    // Fall back to enhanced mock data based on repo name
+    return generateEnhancedMockData(repoName, repoUrl);
+  }
+}
+
+// Fetch real repository data from GitHub API
+async function fetchGitHubRepository(owner, repoName) {
+  const baseUrl = 'https://api.github.com';
+
+  // Fetch repository info
+  const repoResponse = await fetch(`${baseUrl}/repos/${owner}/${repoName}`);
+  if (!repoResponse.ok) {
+    throw new Error(`Repository not found: ${owner}/${repoName}`);
+  }
+
+  const repoInfo = await repoResponse.json();
+
+  // Fetch repository contents
+  const contentsResponse = await fetch(`${baseUrl}/repos/${owner}/${repoName}/contents`);
+  const contents = contentsResponse.ok ? await contentsResponse.json() : [];
+
+  // Fetch latest commit info
+  const commitsResponse = await fetch(`${baseUrl}/repos/${owner}/${repoName}/commits?per_page=1`);
+  const commits = commitsResponse.ok ? await commitsResponse.json() : [];
+  const latestCommit = commits.length > 0 ? commits[0] : null;
+
+  // Fetch branches info
+  const branchesResponse = await fetch(`${baseUrl}/repos/${owner}/${repoName}/branches`);
+  const branches = branchesResponse.ok ? await branchesResponse.json() : [];
+  const defaultBranch = repoInfo.default_branch;
+
+  // Analyze the fetched data
+  const files = await analyzeRepositoryContents(owner, repoName, contents);
+  const connections = generateConnectionsFromFiles(files);
+
+  return formatRepositoryAnalysis(repoName, repoInfo, files, connections, latestCommit, defaultBranch, branches);
+}
+
+// Analyze repository contents recursively
+async function analyzeRepositoryContents(owner, repoName, contents, basePath = '') {
+  const files = [];
+
+  for (const item of contents) {
+    if (item.type === 'file') {
+      const file = await analyzeFile(owner, repoName, item, basePath);
+      if (file) files.push(file);
+    }
+    // Note: For simplicity, we're not recursing into directories
+    // In a full implementation, you'd fetch subdirectory contents
+  }
+
+  return files;
+}
+
+// Analyze individual file
+async function analyzeFile(owner, repoName, fileItem, basePath) {
+  const filePath = basePath ? `${basePath}/${fileItem.name}` : fileItem.name;
+  const fileExtension = fileItem.name.split('.').pop().toLowerCase();
+
+  // Categorize file
+  const category = categorizeFile(filePath, fileExtension);
+  if (!category) return null; // Skip non-code files
+
+  // Generate components based on file type
+  const components = generateComponentsForFile(filePath, fileExtension);
+
+  return {
+    path: filePath,
+    type: getFileType(fileExtension),
+    size: Math.floor(fileItem.size / 20) || 25, // Estimate lines from bytes
+    category,
+    components
+  };
+}
+
+// Categorize files into our 5 categories
+function categorizeFile(filePath, extension) {
+  const path = filePath.toLowerCase();
+
+  // Frontend files
+  if (extension.match(/^(js|jsx|ts|tsx|vue|html|css|scss|sass|less)$/)) {
+    if (path.includes('component') || path.includes('src/') || path.includes('public/')) {
+      return 'Frontend';
+    }
+  }
+
+  // Backend files
+  if (extension.match(/^(js|ts|py|java|go|rs|php|rb)$/)) {
+    if (path.includes('server') || path.includes('api') || path.includes('backend') ||
+        path.includes('controller') || path.includes('model') || path.includes('route')) {
+      return 'Backend';
+    }
+  }
+
+  // Data files
+  if (extension.match(/^(sql|json|xml|csv|yaml|yml)$/)) {
+    return 'Data';
+  }
+
+  // Infrastructure files
+  if (filePath.includes('Dockerfile') || filePath.includes('docker-compose') ||
+      extension.match(/^(tf|yml|yaml)$/) || filePath.includes('.github/') ||
+      filePath.includes('nginx') || filePath.includes('README')) {
+    return 'Infra';
+  }
+
+  // Tools/Config files
+  if (filePath.includes('package.json') || filePath.includes('webpack') ||
+      filePath.includes('babel') || filePath.includes('eslint') ||
+      extension.match(/^(conf|config|lock)$/)) {
+    return 'Tools';
+  }
+
+  return null; // Skip uncategorized files
+}
+
+// Generate mock components based on file type
+function generateComponentsForFile(filePath, extension) {
+  const fileName = filePath.split('/').pop().replace(/\.[^/.]+$/, "");
+
+  if (extension.match(/^(js|jsx|ts|tsx)$/)) {
+    return [
+      { name: fileName, type: 'component', params: ['props'], description: `${fileName} component` },
+      { name: 'useState', type: 'hook', params: ['initialState'], description: 'React state hook' },
+      { name: 'handleClick', type: 'function', params: ['event'], description: 'Click event handler' }
+    ];
+  }
+
+  if (extension === 'css') {
+    return [
+      { name: `.${fileName}`, type: 'class', params: [], description: `${fileName} styles` },
+      { name: '.container', type: 'class', params: [], description: 'Container layout' }
+    ];
+  }
+
+  if (extension === 'py') {
+    return [
+      { name: `${fileName.charAt(0).toUpperCase() + fileName.slice(1)}`, type: 'class', params: [], description: `${fileName} class` },
+      { name: '__init__', type: 'method', params: ['self'], description: 'Constructor method' }
+    ];
+  }
+
+  return [
+    { name: fileName, type: 'object', params: [], description: `${fileName} configuration` }
+  ];
+}
+
+// Helper functions
+function getFileType(extension) {
+  const typeMap = {
+    'js': 'JavaScript',
+    'jsx': 'React Component',
+    'ts': 'TypeScript',
+    'tsx': 'React TypeScript',
+    'css': 'Stylesheet',
+    'html': 'HTML Template',
+    'py': 'Python',
+    'java': 'Java',
+    'go': 'Go',
+    'rs': 'Rust',
+    'sql': 'SQL',
+    'json': 'JSON Config',
+    'yml': 'YAML Config',
+    'yaml': 'YAML Config',
+    'md': 'Documentation'
+  };
+  return typeMap[extension] || 'File';
+}
+
+function generateConnectionsFromFiles(files) {
+  const connections = [];
+
+  // Simple heuristic: connect files that likely import each other
+  const frontendFiles = files.filter(f => f.category === 'Frontend');
+  const backendFiles = files.filter(f => f.category === 'Backend');
+
+  // Connect main app to components
+  const mainApp = frontendFiles.find(f => f.path.toLowerCase().includes('app.'));
+  if (mainApp) {
+    frontendFiles.forEach(file => {
+      if (file !== mainApp && file.path.includes('component')) {
+        connections.push({
+          from: mainApp.path,
+          to: file.path,
+          reason: 'imports component'
+        });
+      }
+    });
+  }
+
+  return connections;
+}
+
+function formatRepositoryAnalysis(repoName, repoInfo, files, connections, latestCommit, defaultBranch, branches) {
+  // Organize files by category
+  const filesByCategory = {
+    Frontend: files.filter(f => f.category === 'Frontend'),
+    Backend: files.filter(f => f.category === 'Backend'),
+    Data: files.filter(f => f.category === 'Data'),
+    Tools: files.filter(f => f.category === 'Tools'),
+    Infra: files.filter(f => f.category === 'Infra')
+  };
+
+  return {
+    repository: repoName,
+    files,
+    filesByCategory,
+    connections,
+    metadata: {
+      name: repoInfo?.name || repoName,
+      fullName: repoInfo?.full_name || repoName,
+      owner: repoInfo?.owner?.login || 'unknown',
+      defaultBranch: defaultBranch || 'main',
+      totalBranches: branches?.length || 1,
+      lastCommit: latestCommit ? {
+        sha: latestCommit.sha?.substring(0, 7),
+        message: latestCommit.commit?.message,
+        author: latestCommit.commit?.author?.name,
+        authorLogin: latestCommit.author?.login,
+        date: latestCommit.commit?.author?.date,
+        url: latestCommit.html_url
+      } : null,
+      createdAt: repoInfo?.created_at,
+      updatedAt: repoInfo?.updated_at,
+      size: repoInfo?.size,
+      language: repoInfo?.language,
+      visibility: repoInfo?.private ? 'private' : 'public'
+    },
+    summary: {
+      totalFiles: files.length,
+      totalLines: files.reduce((sum, file) => sum + file.size, 0),
+      languages: [...new Set(files.map(f => f.type))],
+      categories: {
+        Frontend: filesByCategory.Frontend.length,
+        Backend: filesByCategory.Backend.length,
+        Data: filesByCategory.Data.length,
+        Tools: filesByCategory.Tools.length,
+        Infra: filesByCategory.Infra.length
+      },
+      description: repoInfo?.description || 'No description available',
+      stars: repoInfo?.stargazers_count || 0,
+      forks: repoInfo?.forks_count || 0
+    }
+  };
+}
+
+// Enhanced mock data generator (fallback)
+function generateEnhancedMockData(repoName, repoUrl) {
+  console.log(`📦 Generating enhanced mock data for: ${repoName}`);
+
+  // Generate realistic mock data based on repo name
+  const mockFiles = [
+    {
+      path: 'src/App.js',
+      type: 'React Component',
+      size: 150,
+      category: 'Frontend',
+      components: [
+        { name: 'App', type: 'component', params: ['props'], description: 'Main application component' },
+        { name: 'useEffect', type: 'hook', params: ['callback', 'deps'], description: 'Side effect handler' },
+        { name: 'handleSubmit', type: 'function', params: ['event'], description: 'Form submission handler' }
+      ]
+    },
+    {
+      path: 'src/components/Header.js',
+      type: 'React Component',
+      size: 45,
+      category: 'Frontend',
+      components: [
+        { name: 'Header', type: 'component', params: ['title', 'user'], description: 'Navigation header component' },
+        { name: 'toggleMenu', type: 'function', params: [], description: 'Toggle mobile menu' }
+      ]
+    },
+    {
+      path: 'src/components/Footer.js',
+      type: 'React Component',
+      size: 30,
+      category: 'Frontend',
+      components: [
+        { name: 'Footer', type: 'component', params: [], description: 'Site footer component' }
+      ]
+    },
+    {
+      path: 'src/components/Sidebar.js',
+      type: 'React Component',
+      size: 85,
+      category: 'Frontend',
+      components: [
+        { name: 'Sidebar', type: 'component', params: ['isOpen', 'onClose'], description: 'Navigation sidebar' },
+        { name: 'MenuItem', type: 'component', params: ['item', 'active'], description: 'Individual menu item' }
+      ]
+    },
+    {
+      path: 'src/pages/Dashboard.js',
+      type: 'React Page',
+      size: 200,
+      category: 'Frontend',
+      components: [
+        { name: 'Dashboard', type: 'component', params: [], description: 'Main dashboard page' },
+        { name: 'useDashboardData', type: 'hook', params: [], description: 'Custom hook for dashboard data' },
+        { name: 'refreshData', type: 'function', params: [], description: 'Refresh dashboard data' }
+      ]
+    },
+    {
+      path: 'src/styles/main.css',
+      type: 'Stylesheet',
+      size: 120,
+      category: 'Frontend',
+      components: [
+        { name: '.container', type: 'class', params: [], description: 'Main container layout' },
+        { name: '.btn-primary', type: 'class', params: [], description: 'Primary button styles' },
+        { name: '@media (max-width: 768px)', type: 'media-query', params: [], description: 'Mobile responsive styles' }
+      ]
+    },
+    {
+      path: 'src/styles/components.css',
+      type: 'Stylesheet',
+      size: 90,
+      category: 'Frontend',
+      components: [
+        { name: '.header', type: 'class', params: [], description: 'Header component styles' },
+        { name: '.sidebar', type: 'class', params: [], description: 'Sidebar component styles' }
+      ]
+    },
+    {
+      path: 'public/index.html',
+      type: 'HTML Template',
+      size: 35,
+      category: 'Frontend',
+      components: [
+        { name: 'root', type: 'element', params: [], description: 'React mounting point' },
+        { name: 'meta viewport', type: 'element', params: [], description: 'Mobile viewport configuration' }
+      ]
+    },
+
+    // Backend
+    {
+      path: 'server/app.js',
+      type: 'Express Server',
+      size: 300,
+      category: 'Backend',
+      components: [
+        { name: 'app', type: 'object', params: [], description: 'Express application instance' },
+        { name: 'startServer', type: 'function', params: [], description: 'Initialize and start server' },
+        { name: 'errorHandler', type: 'function', params: ['err', 'req', 'res', 'next'], description: 'Global error handler' }
+      ]
+    },
+    {
+      path: 'server/routes/api.js',
+      type: 'API Routes',
+      size: 150,
+      category: 'Backend',
+      components: [
+        { name: 'router', type: 'object', params: [], description: 'Express router instance' },
+        { name: 'GET /users', type: 'route', params: [], description: 'Fetch all users' },
+        { name: 'POST /users', type: 'route', params: [], description: 'Create new user' },
+        { name: 'validateUser', type: 'function', params: ['userData'], description: 'User data validation' }
+      ]
+    },
+    {
+      path: 'server/middleware/auth.js',
+      type: 'Middleware',
+      size: 75,
+      category: 'Backend',
+      components: [
+        { name: 'authenticate', type: 'function', params: ['req', 'res', 'next'], description: 'JWT authentication middleware' },
+        { name: 'authorize', type: 'function', params: ['roles'], description: 'Role-based authorization' }
+      ]
+    },
+    {
+      path: 'server/controllers/userController.js',
+      type: 'Controller',
+      size: 120,
+      category: 'Backend',
+      components: [
+        { name: 'UserController', type: 'class', params: [], description: 'User business logic controller' },
+        { name: 'createUser', type: 'method', params: ['userData'], description: 'Create new user' },
+        { name: 'getUserById', type: 'method', params: ['id'], description: 'Fetch user by ID' },
+        { name: 'updateUser', type: 'method', params: ['id', 'updates'], description: 'Update user data' }
+      ]
+    },
+    {
+      path: 'server/models/User.js',
+      type: 'Database Model',
+      size: 90,
+      category: 'Backend',
+      components: [
+        { name: 'User', type: 'class', params: [], description: 'User database model' },
+        { name: 'schema', type: 'object', params: [], description: 'User schema definition' },
+        { name: 'validate', type: 'method', params: [], description: 'Model validation' }
+      ]
+    },
+
+    // Data
+    {
+      path: 'database/schema.sql',
+      type: 'Database Schema',
+      size: 100,
+      category: 'Data',
+      components: [
+        { name: 'users', type: 'table', params: [], description: 'User accounts table' },
+        { name: 'posts', type: 'table', params: [], description: 'User posts table' },
+        { name: 'user_posts_fk', type: 'constraint', params: [], description: 'Foreign key constraint' }
+      ]
+    },
+    {
+      path: 'database/migrations/001_initial.sql',
+      type: 'Migration',
+      size: 45,
+      category: 'Data',
+      components: [
+        { name: 'CREATE TABLE users', type: 'statement', params: [], description: 'Create users table' },
+        { name: 'CREATE INDEX idx_email', type: 'statement', params: [], description: 'Email index for performance' }
+      ]
+    },
+    {
+      path: 'data/seed.json',
+      type: 'Seed Data',
+      size: 80,
+      category: 'Data',
+      components: [
+        { name: 'users', type: 'array', params: [], description: 'Sample user data' },
+        { name: 'posts', type: 'array', params: [], description: 'Sample post data' }
+      ]
+    },
+    {
+      path: 'src/utils/api.js',
+      type: 'API Client',
+      size: 110,
+      category: 'Data',
+      components: [
+        { name: 'apiClient', type: 'object', params: [], description: 'HTTP client configuration' },
+        { name: 'get', type: 'function', params: ['url', 'config'], description: 'GET request wrapper' },
+        { name: 'post', type: 'function', params: ['url', 'data', 'config'], description: 'POST request wrapper' },
+        { name: 'handleError', type: 'function', params: ['error'], description: 'API error handler' }
+      ]
+    },
+
+    // Tools
+    {
+      path: 'package.json',
+      type: 'Package Config',
+      size: 25,
+      category: 'Tools',
+      components: [
+        { name: 'dependencies', type: 'object', params: [], description: 'Runtime dependencies' },
+        { name: 'devDependencies', type: 'object', params: [], description: 'Development dependencies' },
+        { name: 'scripts', type: 'object', params: [], description: 'NPM scripts' }
+      ]
+    },
+    {
+      path: 'webpack.config.js',
+      type: 'Build Config',
+      size: 65,
+      category: 'Tools',
+      components: [
+        { name: 'module.exports', type: 'object', params: [], description: 'Webpack configuration' },
+        { name: 'entry', type: 'property', params: [], description: 'Application entry point' },
+        { name: 'plugins', type: 'array', params: [], description: 'Build plugins' }
+      ]
+    },
+    {
+      path: 'babel.config.js',
+      type: 'Transpiler Config',
+      size: 20,
+      category: 'Tools',
+      components: [
+        { name: 'presets', type: 'array', params: [], description: 'Babel presets' },
+        { name: 'plugins', type: 'array', params: [], description: 'Babel plugins' }
+      ]
+    },
+    {
+      path: 'eslint.config.js',
+      type: 'Linting Config',
+      size: 30,
+      category: 'Tools',
+      components: [
+        { name: 'rules', type: 'object', params: [], description: 'ESLint rules' },
+        { name: 'extends', type: 'array', params: [], description: 'Extended configurations' }
+      ]
+    },
+    {
+      path: 'scripts/build.sh',
+      type: 'Build Script',
+      size: 40,
+      category: 'Tools',
+      components: [
+        { name: 'build_frontend', type: 'function', params: [], description: 'Build React application' },
+        { name: 'build_backend', type: 'function', params: [], description: 'Build Node.js server' }
+      ]
+    },
+
+    // Infra
+    {
+      path: 'Dockerfile',
+      type: 'Container Config',
+      size: 25,
+      category: 'Infra',
+      components: [
+        { name: 'FROM node:18', type: 'instruction', params: [], description: 'Base image' },
+        { name: 'COPY package*.json', type: 'instruction', params: [], description: 'Copy package files' },
+        { name: 'RUN npm install', type: 'instruction', params: [], description: 'Install dependencies' }
+      ]
+    },
+    {
+      path: 'docker-compose.yml',
+      type: 'Container Orchestration',
+      size: 35,
+      category: 'Infra',
+      components: [
+        { name: 'web', type: 'service', params: [], description: 'Web application service' },
+        { name: 'database', type: 'service', params: [], description: 'PostgreSQL database service' },
+        { name: 'volumes', type: 'section', params: [], description: 'Persistent storage' }
+      ]
+    },
+    {
+      path: '.github/workflows/ci.yml',
+      type: 'CI/CD Pipeline',
+      size: 50,
+      category: 'Infra',
+      components: [
+        { name: 'test', type: 'job', params: [], description: 'Run automated tests' },
+        { name: 'build', type: 'job', params: [], description: 'Build application' },
+        { name: 'deploy', type: 'job', params: [], description: 'Deploy to production' }
+      ]
+    },
+    {
+      path: 'terraform/main.tf',
+      type: 'Infrastructure Code',
+      size: 80,
+      category: 'Infra',
+      components: [
+        { name: 'aws_instance', type: 'resource', params: [], description: 'EC2 instance configuration' },
+        { name: 'aws_s3_bucket', type: 'resource', params: [], description: 'S3 bucket for assets' },
+        { name: 'variables', type: 'block', params: [], description: 'Input variables' }
+      ]
+    },
+    {
+      path: 'nginx.conf',
+      type: 'Web Server Config',
+      size: 45,
+      category: 'Infra',
+      components: [
+        { name: 'server', type: 'block', params: [], description: 'Server configuration' },
+        { name: 'location /', type: 'block', params: [], description: 'Root location handler' },
+        { name: 'upstream backend', type: 'block', params: [], description: 'Backend server pool' }
+      ]
+    },
+    {
+      path: 'README.md',
+      type: 'Documentation',
+      size: 60,
+      category: 'Infra',
+      components: [
+        { name: 'Installation', type: 'section', params: [], description: 'Setup instructions' },
+        { name: 'Usage', type: 'section', params: [], description: 'Usage examples' },
+        { name: 'API Reference', type: 'section', params: [], description: 'API documentation' }
+      ]
+    }
+  ];
+
+  const mockConnections = [
+    { from: 'src/App.js', to: 'src/components/Header.js', reason: 'imports component' },
+    { from: 'src/App.js', to: 'src/components/Footer.js', reason: 'imports component' },
+    { from: 'src/App.js', to: 'src/utils/api.js', reason: 'uses API functions' },
+    { from: 'src/App.js', to: 'src/styles/main.css', reason: 'imports styles' }
+  ];
+
+  // Organize files by category
+  const filesByCategory = {
+    Frontend: mockFiles.filter(f => f.category === 'Frontend'),
+    Backend: mockFiles.filter(f => f.category === 'Backend'),
+    Data: mockFiles.filter(f => f.category === 'Data'),
+    Tools: mockFiles.filter(f => f.category === 'Tools'),
+    Infra: mockFiles.filter(f => f.category === 'Infra')
+  };
+
+  return {
+    repository: repoName,
+    files: mockFiles, // Keep flat list for compatibility
+    filesByCategory,
+    connections: mockConnections,
+    metadata: {
+      name: repoName,
+      fullName: `example/${repoName}`,
+      owner: 'example',
+      defaultBranch: 'main',
+      totalBranches: 3,
+      lastCommit: {
+        sha: 'abc1234',
+        message: 'Initial commit with project structure',
+        author: 'Example Developer',
+        authorLogin: 'dev-example',
+        date: new Date().toISOString(),
+        url: `https://github.com/example/${repoName}/commit/abc1234`
+      },
+      createdAt: '2023-01-01T00:00:00Z',
+      updatedAt: new Date().toISOString(),
+      size: 1024,
+      language: 'JavaScript',
+      visibility: 'public'
+    },
+    summary: {
+      totalFiles: mockFiles.length,
+      totalLines: mockFiles.reduce((sum, file) => sum + file.size, 0),
+      languages: ['JavaScript', 'CSS', 'SQL', 'YAML', 'HTML'],
+      categories: {
+        Frontend: filesByCategory.Frontend.length,
+        Backend: filesByCategory.Backend.length,
+        Data: filesByCategory.Data.length,
+        Tools: filesByCategory.Tools.length,
+        Infra: filesByCategory.Infra.length
+      },
+      description: `${repoName} is a sample repository for demonstration purposes`,
+      stars: 42,
+      forks: 12
+    }
+  };
+}
+
 // Start server
 async function startServer() {
   await initializeStorage();
@@ -1122,13 +1207,4 @@ async function startServer() {
 startServer().catch(error => {
   console.error('❌ Failed to start server:', error);
   process.exit(1);
-});
-
-// Catch-all route for debugging
-app.get('*', (req, res) => {
-  res.status(404).json({ 
-    error: 'Endpoint not found',
-    available: ['/api/projects', '/api/projects/:id/build'],
-    requested: req.path
-  });
 });
